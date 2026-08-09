@@ -792,16 +792,52 @@ Game.ProtoInput.SendKeyboardButtonMessages = true;
 
 Game.ProtoInput.XinputHook = true;
 
-// Nucleus only ships a 32-bit openxinput1_3.dll and hmw-mod.exe is 64-bit, so
-// that DLL can never load. On Windows 11 the failed load faults inside ntdll's
-// Switchback path instead of returning an error and kills the game about a
-// second after ProtoInput injects, i.e. PauseBetweenProcessGrab seconds after
-// launch. Verified against the PE header of
-// C:\NucleusCoop\openxinput1_3.dll (machine 0x14C, x86) versus
-// hmw-mod.exe (machine 0x8664, x64). Standard XInput caps at 4 pads, which is
-// the practical limit anyway. Do not also enable XInputPlus: doubling up the
-// restriction breaks wireless controllers.
-Game.ProtoInput.UseOpenXinput = false;
+// ---------------------------------------------------------------------------
+// Controller backend. The two flags below are mutually exclusive; flip together.
+//
+// OpenXInput is the only route to a fifth pad that leaves the triggers usable.
+// Stock XInput exposes exactly four user slots, so a fifth pad is invisible to
+// it whatever Nucleus or this handler does. DirectInput redirection does get
+// extra pads recognised, but it presents LT and RT on one shared axis, so
+// aiming down sights and firing fight each other. That rules it out here.
+//
+// Measured on this machine with five pads attached, tools\Probe-OpenXInput.ps1:
+//     stock xinput1_4   slots 0-3 connected, slot 4 not addressable at all
+//     openxinput1_3     slots 0-4 connected, every one type 1 subtype 1
+//
+// The comment that used to sit here said OpenXInput could not work because
+// Nucleus ships a 32-bit openxinput1_3.dll against a 64-bit hmw-mod.exe. Its PE
+// machine values are right and the conclusion drawn from them is wrong. The DLL
+// is x86 because its only consumer is x86: Nucleus.Gaming.dll P/Invokes it
+// in-process to enumerate pads. Confirmed two ways. Scanning every binary under
+// C:\NucleusCoop for the string "openxinput1_3.dll" matches Nucleus.Gaming.dll
+// and nothing else, in particular not ProtoInputHooks64.dll. And the DllImport
+// on Nucleus.Gaming.Coop.OpenXinputController+NativeOpenXinput names that DLL,
+// while its sibling NativeXinput names stock xinput1_3.dll, the two selected by
+// a bool field. The game side is separate and self-contained: ProtoInputHooks64
+// is x64, carries its own Proto::XinputHook, hooks xinput1_1 through 1_4 plus
+// 9_1_0, and resolves XInputGetState/XInputGetStateEx itself. It never loads
+// openxinput1_3.dll, so the game's bitness cannot be what breaks this.
+//
+// What WAS genuinely observed with this on is a crash roughly a second after
+// injection. That observation stands; only the explanation attached to it was
+// wrong, which means the cause is still unidentified. If it comes back, set
+// USE_OPENXINPUT to false. That costs the fifth pad and returns the four-pad
+// configuration that is known to work.
+//
+// Do not reach for XInputPlus (Game.XInputPlusDll) as a third option. Stacking
+// its proxy DLL on top of ProtoInput's own XInput hook is what breaks wireless
+// pads, and every pad on this machine is a wireless Xbox controller on USB.
+// ---------------------------------------------------------------------------
+var USE_OPENXINPUT   = true;   // required for a fifth pad; keeps triggers apart
+var USE_DINPUT_REDIR = false;  // would collapse LT and RT onto one axis
+
+Game.ProtoInput.UseOpenXinput = USE_OPENXINPUT;
+
+// Never both. Stated explicitly rather than left to Nucleus' default, because
+// simultaneous triggers are a hard requirement here and a default flipping in a
+// future Nucleus build would take them away without this file changing.
+Game.ProtoInput.UseDinputRedirection = USE_DINPUT_REDIR;
 
 Game.ProtoInput.OnInputLocked = function () {
   for (var i = 0; i < PlayerList.Count; i++) {
@@ -829,6 +865,19 @@ Game.ProtoInput.OnInputLocked = function () {
     ProtoInput.EnableMessageFilter(player.ProtoInputInstanceHandle, ProtoInput.Values.KeyboardButtonFilterID);
 
     ProtoInput.SetDrawFakeCursor(player.ProtoInputInstanceHandle, false);
+
+    // The declared backend above is read by ProtoInputLoader at injection time
+    // only, and injection here trails the launch by PauseBetweenProcessGrab, so
+    // a hook can end up live on whatever backend was current when it went in.
+    // Re-assert on the running hook. Each call is wrapped on its own so that a
+    // ProtoInput build missing one API still applies the other, and so neither
+    // can throw out of the lock handler and leave input half locked.
+    try {
+      ProtoInput.SetUseOpenXinput(player.ProtoInputInstanceHandle, USE_OPENXINPUT);
+    } catch (e) {}
+    try {
+      ProtoInput.SetUseDinputRedirection(player.ProtoInputInstanceHandle, USE_DINPUT_REDIR);
+    } catch (e) {}
   }
 };
 
@@ -1086,6 +1135,17 @@ Game.Play = function () {
   // Carried over from the base MWR handler. Play() runs immediately before each
   // instance launches, so the assignment in effect at injection time is that
   // instance's own gamepad.
+  //
+  // Context.GamepadId is Nucleus' own mapping and nothing here verifies it. At
+  // four pads it has been right. At five it is the first thing to suspect if an
+  // instance ends up on another instance's pad or on none, because the fifth pad
+  // only exists at all under OpenXInput, so it is logged rather than assumed.
+  // The Kyber handler on this machine hit exactly this and had to replace the
+  // mapping with an explicit probe of which slots are actually occupied.
+  hmwLog("controller: instance " + Context.PlayerID +
+         " -> Context.GamepadId " + Context.GamepadId +
+         " (openxinput " + USE_OPENXINPUT + ", dinput redirect " + USE_DINPUT_REDIR + ")");
+
   for (var i = 0; i < PlayerList.Count; i++) {
     var player = PlayerList[i];
     player.ProtoController1 = Context.GamepadId;
