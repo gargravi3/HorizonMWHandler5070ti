@@ -508,15 +508,89 @@ which is why a reboot changed the failure rate sharply. But heap and stack place
 randomised **per process**, so instances within one boot still roll separately. The 8 Aug boot at
 23:18 produced two clean five-instance runs *and* a later instance-3 failure.
 
-Disabling bottom-up ASLR for the image was tried against exactly this:
+Disabling bottom-up ASLR for the image was tried against exactly this, and it did **not** make the
+outcome deterministic. See the measurements below before repeating the experiment.
 
-```powershell
-Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp
+### What the address space actually looks like
+
+`tools\Measure-HookHeadroom.ps1` walks a live instance with `VirtualQueryEx` and clips every
+region to the +/-2 GB window around the image, so this stopped being an argument and became a
+number. Measured across 15 instances in three sessions, every one of them looks like this:
+
+```
+image            0x160000000 .. 0x161A6E000
+rel32 window     0x0E0000000 .. 0x1E1A6E000     4.03 GB
+
+  2,048.0 MB  private   at 0x161A70000     <- one block, half the window
+    283.1 MB  image     at 0x140000000        h1_mp64_ship.exe
+  ~1,430 MB   private                         32 MB pool segments, scattered
+     48-68 MB free                            1.1% - 1.6% of the window
 ```
 
-It did **not** make the outcome deterministic. A five-instance run succeeded and a four-instance
-run failed afterwards on the same boot with the mitigation active. There is no evidence it helps,
-so it can be removed with `Set-ProcessMitigation -Name hmw-mod.exe -Remove`.
+**The window is 98.5% full and the game itself fills it.** The allocator needs one free 64 KB
+block; instances end with **0 to 2**.
+
+The single 2 GB reservation sits at `0x161A70000`, which is the image end plus `0x2000` exactly.
+It was at that same address in all 15 instances, both with bottom-up ASLR disabled and with it at
+system default, so it is deliberate placement relative to the image and not something ASLR moves.
+hmw-mod reserves 2 GB immediately above its own fixed, non-relocatable base and thereby consumes
+half of the `rel32` reach its own hook engine depends on. Nothing outside the game can change it.
+
+The results are bimodal. A process either keeps a 16 MB gap or it does not:
+
+```
+GOOD   ~64-68 MB free, largest gap 16.0 MB, 1-2 usable slots
+BAD    ~47-53 MB free, largest gap  0.1 MB, 0 usable slots
+```
+
+`UsableGaps` is leftover headroom *after* hooks are installed, not a pass/fail. Zero means the
+instance spent its last slot, which is why runs succeed with several instances at zero.
+
+Two things this rules out, both of which had looked plausible:
+
+- **Instance count is irrelevant.** Four, five and six instance sessions produce the same
+  distribution and the same per-process layout. A fifth or sixth instance costs nothing.
+- **ProtoInput does not crowd the window.** `committed image` inside the window is only 309.5 MB,
+  which is `h1_mp64_ship.exe` plus hmw-mod's own 26 MB. Every system DLL, `ProtoInputHooks64.dll`
+  and the SetupAPI chain the OpenXInput path uses all load around `0x7FF...`, far outside +/-2 GB.
+
+### On the bottom-up ASLR experiment
+
+Counting instances that ended with zero spare slots, the knife-edge state:
+
+| | instances | kept the 16 MB gap | at zero spare |
+|---|---|---|---|
+| `BottomUp` disabled | 9 | 7 | 2 (22%) |
+| `BottomUp` at system default | 6 | 2 | 4 (67%) |
+
+That is the opposite of the prediction that motivated removing it. The plausible reading is that
+with bottom-up randomisation off, allocations pack deterministically and the 16 MB gap survives
+more often. Six processes is a small sample and Fisher's exact is around p=0.13, so this is
+suggestive rather than established, but it is the only lever measured so far that correlates with
+headroom at all:
+
+```powershell
+Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp     # apply
+cd 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'       # remove: the cmdlet's
+cd 'Image File Execution Options'                             # -Remove and -Reset both
+Remove-Item hmw-mod.exe -Force                                # fail with C000000D here
+```
+
+It weakens a security mitigation for one game binary, so it is a judgement call rather than a
+recommendation.
+
+### Hypotheses that measurement killed
+
+Recorded so they are not tried again. Every one of these looked reasonable and was wrong:
+
+| hypothesis | killed by |
+|---|---|
+| ProtoInput's DLLs crowd the hook window | its DLLs load at `0x7FF...`, outside +/-2 GB |
+| injection timing is the trigger | crashes occur 10-39 s *before* injection is attempted |
+| the layout is fixed per boot | one boot produced both clean runs and a failure |
+| per-process ASLR is the variance | disabling bottom-up did not make it deterministic |
+| more instances make it worse | 4, 5 and 6 instance runs measure identically |
+| the mitigation pinned the 2 GB block | the block is at the same address without it |
 
 ### Crash families, historical
 
