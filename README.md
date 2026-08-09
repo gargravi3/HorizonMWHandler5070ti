@@ -447,7 +447,78 @@ Not in this repo, set in the Nucleus UI and required for five players:
 - `Settings.ini` `DebugLog=True` while diagnosing; Nucleus **deletes** `debug-log.txt` when it
   is off
 
-### The startup crash is per-boot, not random
+### The startup crash, root cause proven (9 Aug 2026)
+
+Both crash families are **one bug in hmw-mod's own hook engine**, and it is now confirmed from
+the crash dumps rather than inferred. Nothing in Nucleus, this handler, ProtoInput, OpenXInput or
+the injection timing contributes to it.
+
+hmw-mod writes full dumps to `%LOCALAPPDATA%\CrashDumps`. There is no debugger on this machine,
+so `tools\Read-CrashException.ps1` parses the minidump directly and `tools\Find-ThrowSite.ps1`
+resolves the throw statically out of the image. What they show:
+
+| | `0xE06D7363` | `0xC0000005` |
+|---|---|---|
+| what happened | `std::runtime_error` thrown | execute access violation |
+| detail | message **"Failed to allocate"** | **executing unmapped memory at `0x3BF36AE2`** |
+| thrown/faulted by | `hmw-mod.exe+0x43922B` | a hook trampoline that was never allocated |
+| ThrowInfo | `hmw-mod.exe+0x8CF3D0`, identical in every dump | n/a |
+
+The stack of the faulting thread returns through `hmw-mod.exe+0x43923C`, the instruction after
+the throw at `+0x43922B`, and below it sits `+0x438697`. Scanning the image for string constants
+near those addresses gives the whole neighbourhood:
+
+```
++0x4382D6   "Failed to initialize MinHook"
++0x43836C   "Unable to enable hook at location: %p."
++0x43839A   "Unable to create hook at location: %p"
++0x438630   "Too far away to create 32bit relative branch"
++0x438D38   "No branch instruction found"
++0x43922B   "Failed to allocate"                          <- the one thrown
+```
+
+That is a MinHook-derived engine with an asmjit trampoline allocator. An x64 hook patches a
+`rel32` jump, so the trampoline must land within +/-2 GB of the hooked code. The allocator scans
+for a free 64 KB block in that window, and when the window is full it throws `"Failed to
+allocate"`. Its sibling message, `"Too far away to create 32bit relative branch"`, is the same
+constraint stated differently.
+
+The two families are the same failure with and without detection:
+
+- **`0xE06D7363`** the allocator noticed it had run out and threw. Dies around 27-31 s.
+- **`0xC0000005`** it did not notice, the hook was written pointing at a block that was never
+  validly mapped, and the first call through it jumped to `0x3BF36AE2`, which is in no module.
+  Dies around 6 s, during D3D11 device creation, which is simply the first hooked call the game
+  makes. The address reproduces to the byte across every occurrence.
+
+**No handler setting can fix this.** It is not affected by `PauseBetweenProcessGrab`, by
+`UseOpenXinput`, or by how many instances are running; it has occurred on instance 0 with nothing
+else launched. The only lever is address-space pressure inside the game process, and the largest
+consumer there is hmw-mod itself. It is worth reporting upstream, since the engine could retry
+with a wider search or fall back to a 64-bit absolute jump instead of `rel32`.
+
+Practically: **relaunch.** A failed instance is a lost dice roll, not a misconfiguration.
+
+### Why the layout is not fixed per boot either
+
+An earlier revision of this file claimed the crash was fixed for a whole boot session. That was
+too strong and the evidence refutes it. Windows randomises DLL image bases once per boot, and
+both executables have `DYNAMICBASE` off so they are pinned at `0x140000000` and `0x160000000`,
+which is why a reboot changed the failure rate sharply. But heap and stack placement is
+randomised **per process**, so instances within one boot still roll separately. The 8 Aug boot at
+23:18 produced two clean five-instance runs *and* a later instance-3 failure.
+
+Disabling bottom-up ASLR for the image was tried against exactly this:
+
+```powershell
+Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp
+```
+
+It did **not** make the outcome deterministic. A five-instance run succeeded and a four-instance
+run failed afterwards on the same boot with the mitigation active. There is no evidence it helps,
+so it can be removed with `Set-ProcessMitigation -Name hmw-mod.exe -Remove`.
+
+### Crash families, historical
 
 The crash that dominated diagnosis is unrelated to any of the above, and the two families are
 worth telling apart before blaming a handler setting:
