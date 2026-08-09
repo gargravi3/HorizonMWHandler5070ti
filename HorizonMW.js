@@ -11,6 +11,26 @@
 // touched.
 // ---------------------------------------------------------------------------
 
+// ==== VARIANT BLOCK - install.ps1 rewrites the three values between the markers.
+// Edit them here, never in an installed copy, or the next install overwrites you.
+//
+// Nucleus is given two entries built from this one file. They differ only in the
+// controller backend, because that is the only thing that decides whether a fifth
+// pad exists at all:
+//
+//   5P  OpenXInput, up to 8 players, keeps the existing GUID "HorizonMW" so the
+//       saved profiles and content\HorizonMW instance data carry on working
+//   4P  stock XInput, capped at 4, GUID "HorizonMW4", a separate profile set
+//
+// Everything else, including the pause values, is shared on purpose. Nothing here
+// affects the startup crash; see the README on why no setting can.
+var HMW_VARIANT     = "5P";
+var USE_OPENXINPUT  = true;
+var HMW_MAX_PLAYERS = 8;
+// ==== END VARIANT BLOCK ====
+
+var HMW_IS_5P = (HMW_VARIANT === "5P");
+
 var HMW_BACKUP_SUFFIX = ".nucleus-original";
 var HMW_IDENTITY_FILES = ["hwgd.pf", "hmw-key", "hmw-key.pub"];
 var HMW_HOST_PORT = 27016;
@@ -39,7 +59,10 @@ function hmwTimestamp() {
 
 function hmwLog(msg) {
   try {
-    var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HorizonMWHandler.log");
+    // Per-variant filename: both handlers can be installed at once, and a shared
+    // log would interleave two sessions into one unreadable file.
+    var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                                     "HorizonMW" + (HMW_IS_5P ? "" : "4") + "Handler.log");
     System.IO.File.AppendAllText(log, "[" + hmwTimestamp() + "] " + msg + "\r\n");
   } catch (e) {}
 }
@@ -444,11 +467,15 @@ function hmwWriteGuid(path, guid) {
 // Game definition
 // ---------------------------------------------------------------------------
 
-Game.GameName = "HorizonMW";
-Game.GUID = "HorizonMW";
+// GUID must be unique across installed handlers or Nucleus silently drops one of
+// them from the game list. The 5P variant deliberately keeps the original value:
+// content\<GUID> and "game profiles"\<GUID> are both keyed off it, so changing it
+// would orphan the existing instance data and saved profiles.
+Game.GameName = HMW_IS_5P ? "HorizonMW" : "HorizonMW (4 players, stock XInput)";
+Game.GUID = HMW_IS_5P ? "HorizonMW" : "HorizonMW4";
 Game.SteamID = "393080";
-Game.MaxPlayers = 8;
-Game.MaxPlayersOneMonitor = 8;
+Game.MaxPlayers = HMW_MAX_PLAYERS;
+Game.MaxPlayersOneMonitor = HMW_MAX_PLAYERS;
 Game.HandlerInterval = 100;
 
 // --- Nucleus UI options ----------------------------------------------------
@@ -638,57 +665,58 @@ Game.KeyboardPlayerSkipPreventWindowDeactivate = false;
 // renderer that is still initialising lands wherever that instance happens to be
 // executing, so the reported module is essentially random.
 //
-// 45 gives the last instance 15 + 45 = 60 s, the same grace the survivors get.
-// Three instances therefore take about three minutes to come up rather than two.
-// There is no setting that delays only the final reposition; ProcessChangesAtEnd
-// moves all repositioning to the end but does not give the last instance any more
-// time, so this is the only lever.
-//
-// Only the LAST instance needs the full 45 though. Every other instance is
-// repositioned when the NEXT one is grabbed, a whole launch cycle later, so it
-// already gets far more grace than it needs and the pause is just dead time.
-// Play() therefore sets this per instance. With PromptBeforeProcessGrab on and a
-// 5 s grab pause, a non-last instance is repositioned roughly
-//     click (~18 s) + 5 + HMW_PAUSE_AFTER_OTHERS + overhead (~5) + next click (~18) + 5
-// after its own launch, which is about 66 s at 15 - still above the 60 s that
-// survives and well clear of the 42 s that crashed.
-var HMW_PAUSE_AFTER_LAST = 45;
-var HMW_PAUSE_AFTER_OTHERS = 15;
-Game.PauseBetweenStarts = HMW_PAUSE_AFTER_LAST;
+// 45 gives the last instance PauseBetweenProcessGrab + 45 s of grace, at least as
+// much as the survivors get. Three instances therefore take about three minutes
+// to come up rather than two. There is no setting that delays only the final
+// reposition; ProcessChangesAtEnd moves all repositioning to the end but does not
+// give the last instance any more time, so this is the only lever.
+Game.PauseBetweenStarts = 45;
 
 // How long Nucleus waits after launching before it grabs the process, injects
 // ProtoInput and repositions the window. The base MWR handler needs 30 because
 // h1-mod.exe has to spawn a separate h1_mp64_ship.exe; hmw-mod.exe is the game
 // process from the start, so it does not need anywhere near that long, and 30
-// left the windows sitting unpositioned for half a minute. Raise this again if
-// an instance gets grabbed before its window exists.
+// left the windows sitting unpositioned for half a minute.
 //
-// 15 was chosen when this was the only thing standing between the launch and the
-// grab, and it was marginal: measured with the prompt below, the window actually
-// appears 16-23 s after launch, so the timer was firing just before the window on
-// a bad run. PromptBeforeProcessGrab now guarantees the window exists before this
-// pause even starts, so the pause no longer has to cover window creation and only
-// needs to let the game settle. 5 makes the grab land at click + 5, i.e. roughly
-// 21-28 s after launch, which is LATER than the old fixed 15 - lowering this is
-// safer than the timing it replaces, not riskier.
-Game.PauseBetweenProcessGrab = 5;
-
-// The grab above is a fixed timer with no check that the window it finds belongs
-// to the game. hmw-mod.exe shows a loader window titled "HMW" and only swaps to
-// "HorizonMW v1.6.7" at roughly the 15 s mark, so the timer sits exactly on that
-// boundary. In the 21:52 run instance 2 was grabbed while still on the loader:
-// Nucleus stored handle 264304, that window was destroyed moments later, and the
-// live window became 460980. The other three instances' stored handles matched
-// their live windows exactly. That instance rendered and joined normally but its
-// controller never worked, because ProtoInput's focus hooks (FocusHooks below)
-// were bound to a window that no longer existed. Repositioning still worked,
-// since Nucleus re-resolves by pid later, so the only visible symptom was the
-// dead gamepad.
+// This went 15 -> 45 -> 30. Only the last value has a surviving justification.
 //
-// Nucleus shows this prompt BEFORE the PauseBetweenProcessGrab sleep, so waiting
-// to click OK until the window reads "HorizonMW v1.6.7" removes the race rather
-// than making it less likely. The cost is one click per instance.
-Game.PromptBeforeProcessGrab = true;
+// WHY 30, AND WHY IT HAS NOTHING TO DO WITH THE CRASH
+//
+// The 45 was set to push ProtoInput's injection past the point where hmw-mod
+// installs its own hooks, on the theory that ProtoInput was crowding the address
+// space hmw-mod needs. That theory is dead. It was replaced by a measured cause,
+// and both halves of it were falsified directly:
+//
+//   - Every ProtoInput module, including ProtoInputHooks64.dll and the xinput
+//     DLLs it hooks, loads around 0x7FF..., which is far outside the +/-2 GB
+//     window around the image. tools\Measure-HookHeadroom.ps1 puts the entire
+//     committed image inside that window at 309.5 MB, which is h1_mp64_ship.exe
+//     plus hmw-mod's own 26 MB and nothing else. ProtoInput cannot crowd a
+//     window it never occupies.
+//   - The correlation that motivated it ("that exception has never been recorded
+//     without ProtoInput loaded") broke: a later 0xe06d7363 crash had 119 modules
+//     mapped and no ProtoInput among them.
+//   - Injection timing cannot be the trigger either, because crashes land 10-39 s
+//     BEFORE injection is due.
+//
+// The real cause is in the game and no value here changes it. hmw-mod reserves
+// 2 GB immediately above its own fixed image base, which consumes half of the
+// rel32 reach its statically linked hook engine depends on, leaving 0-2 free
+// 64 KB slots in a 4 GB window. When it needs one more than it has it throws
+// std::runtime_error("Failed to allocate") at hmw-mod.exe+0x43922B. See the
+// README for the dumps and the address-space measurements.
+//
+// So 30 stands on one narrow, still-valid benefit that never depended on any of
+// the above. hmw-mod shows a window titled "HMW" and only swaps to
+// "HorizonMW v1.6.7" at roughly 15 s, so a 15 s timer sat exactly on that
+// boundary and could grab the loader window; that is the race commit 6b9bebe used
+// a manual click per instance to dodge. 30 clears it with 15 s of margin and needs
+// no click. Do not go back below about 25 for that reason alone, and do not raise
+// it hoping to avoid the crash.
+//
+// Cost: every instance takes PauseBetweenProcessGrab + PauseBetweenStarts to come
+// up, so five instances need about 6 1/4 minutes here against 8 at 45.
+Game.PauseBetweenProcessGrab = 30;
 
 Game.StartArguments = "-nosteam -multiplayer";
 Game.KillProcessesOnClose = [];
@@ -829,16 +857,65 @@ Game.ProtoInput.SendKeyboardButtonMessages = true;
 
 Game.ProtoInput.XinputHook = true;
 
-// Nucleus only ships a 32-bit openxinput1_3.dll and hmw-mod.exe is 64-bit, so
-// that DLL can never load. On Windows 11 the failed load faults inside ntdll's
-// Switchback path instead of returning an error and kills the game about a
-// second after ProtoInput injects, i.e. PauseBetweenProcessGrab seconds after
-// launch. Verified against the PE header of
-// C:\NucleusCoop\openxinput1_3.dll (machine 0x14C, x86) versus
-// hmw-mod.exe (machine 0x8664, x64). Standard XInput caps at 4 pads, which is
-// the practical limit anyway. Do not also enable XInputPlus: doubling up the
-// restriction breaks wireless controllers.
-Game.ProtoInput.UseOpenXinput = false;
+// ---------------------------------------------------------------------------
+// Controller backend. The two flags below are mutually exclusive; flip together.
+//
+// OpenXInput is the only route to a fifth pad that leaves the triggers usable.
+// Stock XInput exposes exactly four user slots, so a fifth pad is invisible to
+// it whatever Nucleus or this handler does. DirectInput redirection does get
+// extra pads recognised, but it presents LT and RT on one shared axis, so
+// aiming down sights and firing fight each other. That rules it out here.
+//
+// Measured on this machine with five pads attached, tools\Probe-OpenXInput.ps1:
+//     stock xinput1_4   slots 0-3 connected, slot 4 not addressable at all
+//     openxinput1_3     slots 0-4 connected, every one type 1 subtype 1
+//
+// The comment that used to sit here said OpenXInput could not work because
+// Nucleus ships a 32-bit openxinput1_3.dll against a 64-bit hmw-mod.exe. Its PE
+// machine values are right and the conclusion drawn from them is wrong. The DLL
+// is x86 because its only consumer is x86: Nucleus.Gaming.dll P/Invokes it
+// in-process to enumerate pads. Confirmed two ways. Scanning every binary under
+// C:\NucleusCoop for the string "openxinput1_3.dll" matches Nucleus.Gaming.dll
+// and nothing else, in particular not ProtoInputHooks64.dll. And the DllImport
+// on Nucleus.Gaming.Coop.OpenXinputController+NativeOpenXinput names that DLL,
+// while its sibling NativeXinput names stock xinput1_3.dll, the two selected by
+// a bool field. The game side is separate and self-contained: ProtoInputHooks64
+// is x64, carries its own Proto::XinputHook, hooks xinput1_1 through 1_4 plus
+// 9_1_0, and resolves XInputGetState/XInputGetStateEx itself.
+//
+// It never loads openxinput1_3.dll, which for a while looked like it should leave
+// the fifth pad dead in game. It does not, because OpenXInput is compiled INTO
+// ProtoInputHooks64.dll: the binary imports SetupDiGetClassDevsW,
+// SetupDiEnumDeviceInterfaces, SetupDiGetDeviceInterfaceDetailW and
+// DeviceIoControl, and carries the XUSB interface GUID
+// {EC87F1E3-C13B-4100-B5F7-8B84D54260CB} as raw bytes. It enumerates pads through
+// SetupAPI directly rather than through any XInput DLL, which is exactly how
+// OpenXInput reaches past the four-slot limit. Confirmed in play: the fifth pad
+// drives the fifth instance.
+//
+// So no DLL is modified, replaced, added or injected to make this work. Both
+// halves are stock Nucleus binaries; this file only flips the flags that select
+// which of the two already-shipped code paths runs.
+//
+// Setting USE_OPENXINPUT to false costs the fifth pad and returns the four-pad
+// configuration. That is what the 4P variant is, and it is a supported choice
+// rather than a fallback. It will NOT avoid the startup crash: that is hmw-mod
+// exhausting its own hook allocator, is unrelated to the controller backend, and
+// is documented in the pause comment above and in the README.
+//
+// Do not reach for XInputPlus (Game.XInputPlusDll) as a third option. Stacking
+// its proxy DLL on top of ProtoInput's own XInput hook is what breaks wireless
+// pads, and every pad on this machine is a wireless Xbox controller on USB.
+// ---------------------------------------------------------------------------
+// USE_OPENXINPUT is set in the variant block at the top of this file.
+var USE_DINPUT_REDIR = false;  // would collapse LT and RT onto one axis
+
+Game.ProtoInput.UseOpenXinput = USE_OPENXINPUT;
+
+// Never both. Stated explicitly rather than left to Nucleus' default, because
+// simultaneous triggers are a hard requirement here and a default flipping in a
+// future Nucleus build would take them away without this file changing.
+Game.ProtoInput.UseDinputRedirection = USE_DINPUT_REDIR;
 
 Game.ProtoInput.OnInputLocked = function () {
   for (var i = 0; i < PlayerList.Count; i++) {
@@ -866,6 +943,19 @@ Game.ProtoInput.OnInputLocked = function () {
     ProtoInput.EnableMessageFilter(player.ProtoInputInstanceHandle, ProtoInput.Values.KeyboardButtonFilterID);
 
     ProtoInput.SetDrawFakeCursor(player.ProtoInputInstanceHandle, false);
+
+    // The declared backend above is read by ProtoInputLoader at injection time
+    // only, and injection here trails the launch by PauseBetweenProcessGrab, so
+    // a hook can end up live on whatever backend was current when it went in.
+    // Re-assert on the running hook. Each call is wrapped on its own so that a
+    // ProtoInput build missing one API still applies the other, and so neither
+    // can throw out of the lock handler and leave input half locked.
+    try {
+      ProtoInput.SetUseOpenXinput(player.ProtoInputInstanceHandle, USE_OPENXINPUT);
+    } catch (e) {}
+    try {
+      ProtoInput.SetUseDinputRedirection(player.ProtoInputInstanceHandle, USE_DINPUT_REDIR);
+    } catch (e) {}
   }
 };
 
@@ -905,19 +995,6 @@ Game.Play = function () {
   var playerNo = Context.PlayerID + 1;
 
   hmwLog("=== Play() instance " + Context.PlayerID + " -> " + instFolder);
-
-  // -- 0. pace the rest of the launch ----------------------------------------
-  // Nucleus reads PauseBetweenStarts after Play() returns, so setting it here
-  // applies to the pause that follows THIS launch. See the comment on
-  // HMW_PAUSE_AFTER_LAST: only the final instance needs the long one, because it
-  // is the only instance repositioned immediately in "final preperations".
-  // If this write turns out not to reach Nucleus, the value simply stays at
-  // HMW_PAUSE_AFTER_LAST for every instance, which is the old, safe behaviour.
-  // Verify from the debug log: it prints "Pausing for N seconds" each time.
-  var hmwIsLastInstance = (Context.PlayerID === Context.NumberOfPlayers - 1);
-  Game.PauseBetweenStarts = hmwIsLastInstance ? HMW_PAUSE_AFTER_LAST : HMW_PAUSE_AFTER_OTHERS;
-  hmwLog("pause after this launch: " + Game.PauseBetweenStarts + " s" +
-         (hmwIsLastInstance ? " (last instance: full reposition grace)" : ""));
 
   // -- 1. real copy of the executable ---------------------------------------
   // HMW writes next to hmw-mod.exe and self-updates, so a symlink is not enough.
@@ -1136,6 +1213,18 @@ Game.Play = function () {
   // Carried over from the base MWR handler. Play() runs immediately before each
   // instance launches, so the assignment in effect at injection time is that
   // instance's own gamepad.
+  //
+  // Context.GamepadId is Nucleus' own mapping and nothing here verifies it. It has
+  // since been confirmed correct at five and six pads, assigning 1..N in launch
+  // order, and the fifth pad does drive the fifth instance. Still logged rather
+  // than assumed, because it is the first thing to suspect if an instance ends up
+  // on another instance's pad or on none: the Kyber handler on this machine hit
+  // exactly that and had to replace the mapping with an explicit probe of which
+  // slots are actually occupied.
+  hmwLog("controller: instance " + Context.PlayerID +
+         " -> Context.GamepadId " + Context.GamepadId +
+         " (openxinput " + USE_OPENXINPUT + ", dinput redirect " + USE_DINPUT_REDIR + ")");
+
   for (var i = 0; i < PlayerList.Count; i++) {
     var player = PlayerList[i];
     player.ProtoController1 = Context.GamepadId;

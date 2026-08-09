@@ -12,7 +12,7 @@ Derived from birden's `Call of Duty Modern Warfare Remastered.js` handler
 
 | Path | Purpose |
 |---|---|
-| `HorizonMW.js` | the handler |
+| `HorizonMW.js` | the handler; `install.ps1` generates both Nucleus entries from it |
 | `HorizonMW/HMWConnectHotkey.bat` | starts the F2 watcher hidden and detached |
 | `HorizonMW/HMWConnectHotkey.ps1` | the F2 watcher itself |
 
@@ -33,7 +33,57 @@ C:\NucleusCoop\handlers\HorizonMW\              <- Context.ScriptFolder at runti
 C:\NucleusCoop\handlers\HorizonMW\Graphics\     <- preset files
 C:\NucleusCoop\handlers\HorizonMW\HMWConnectHotkey.bat
 C:\NucleusCoop\handlers\HorizonMW\HMWConnectHotkey.ps1
+C:\NucleusCoop\handlers\HorizonMW4.js           <- second entry, same file, 4-pad variant
+C:\NucleusCoop\handlers\HorizonMW4\             <- its own copy of the same assets
 ```
+
+### Two entries in the Nucleus list
+
+Nucleus gets two games from this one handler file:
+
+| entry in Nucleus | backend | players | GUID | use it for |
+|---|---|---|---|---|
+| **HorizonMW** | OpenXInput | up to 8 | `HorizonMW` | 5 or 6 pads |
+| **HorizonMW (4 players, stock XInput)** | stock XInput | 4 | `HorizonMW4` | the four-pad configuration |
+
+Pick one in the Nucleus game list; they are completely independent sessions.
+
+**Both entries verified working, 9 Aug 2026.** Installed together, Nucleus restarted, both
+appear and both launch. The 5P entry is unchanged from the single-handler build it
+replaced, which is expected rather than lucky: for `HMW_VARIANT = "5P"` every generated
+value resolves to the literal it replaced, checked by evaluating both generated files
+under the same Jint engine Nucleus uses.
+
+`install.ps1` generates both by rewriting three values in the `VARIANT BLOCK` at the top
+of `HorizonMW.js`. They are generated rather than kept as two checked-in files because
+the behavioural difference is exactly those three values and everything else is shared
+reasoning that would otherwise have to be corrected twice and would drift. Install one
+on its own with `-Variant 5P` or `-Variant 4P`.
+
+Three naming rules govern this, all read out of `Nucleus.Gaming.dll` rather than assumed:
+
+- **`Context.ScriptFolder` follows the `.js` filename, not the GUID.** It is
+  `GetJsScriptsPath() + "\" + GetFileNameWithoutExtension(JsFilename)`, so the asset
+  folder must be renamed alongside the script or the graphics presets silently vanish.
+- **`Game.GUID` must be unique.** Nucleus drops duplicates from the game list without
+  an error; its own diagnostics text says *"Another handler has this GUID (must be
+  unique!)"*.
+- **`content\<GUID>\` and `game profiles\<GUID>\` are keyed off the GUID**
+  (`GetContentDir` is `GetAppContentPath() + GUID`). The 5P variant therefore keeps the
+  original `HorizonMW` GUID so existing saved profiles and per-instance data keep
+  working; only the new 4P entry starts with a fresh profile set.
+
+One thing genuinely is shared: `Settings.ini [CustomLayout] MaxPlayers` is global to
+Nucleus, not per handler. It currently reads `4` and six players still work, so it is
+not the binding cap, but the two entries cannot disagree about it.
+
+Having both installed also makes one open question answerable. The measured crash rates,
+11% on the old four-player handler against 20% on this one, were never comparable,
+because instance count and the controller backend changed together. The two entries now
+differ in the backend alone, so running the 4P one for a few sessions would isolate it.
+Note the expected answer is "no difference": the crash is hmw-mod exhausting its own hook
+allocator and has nothing to do with controllers. That prediction is worth testing rather
+than assuming, given how many others in this file did not survive measurement.
 
 **Nucleus does not scan subfolders for handlers.** Putting `HorizonMW.js` in the asset
 folder next to the presets looks right, verifies clean against its own target and does
@@ -50,14 +100,19 @@ Restart Nucleus, add the game, and point it at `hmw-mod.exe` in the HorizonMW in
 
 ## Recreating the working setup
 
-The handler is not the whole configuration. This is the known-good four-player state, as read off the
+The handler is not the whole configuration. This is the known-good state, as read off the
 machine it runs on, including the parts **no amount of handler code can set**.
 
 ### The combination that is stable
 
-**Four instances, `Graphics = Medium`, `FrameCap = 144`, four controllers, 1920x1080 display.** Both
-dropdown values live in the Nucleus profile, not in the handler, so a fresh profile starts at
-`Default` and no cap.
+**Five instances, `Graphics = Low`, `FrameCap = 60`, five controllers, across two 1920x1080
+displays.** See [Five controllers](#five-controllers-8-aug-2026---working) for the verified runs.
+
+The earlier single-display configuration, **four instances, `Graphics = Medium`,
+`FrameCap = 144`**, also remains good.
+
+Both dropdown values live in the Nucleus profile, not in the handler, so a fresh profile starts
+at `Default` and no cap.
 
 ### Windows, and the one setting that is mandatory
 
@@ -73,8 +128,21 @@ pagefile usage since has been only 609 MB, so the 64 GB is reservation headroom 
 traffic, and shrinking it to what "looks used" would bring the crash back.
 
 Also on this machine, recorded because they were checked while hunting the startup crash and are **not**
-requirements: HVCI / memory integrity **on**, no per-image exploit-protection mitigations, user shadow
-stacks not enforced.
+requirements: HVCI / memory integrity **on**, user shadow stacks not enforced.
+
+Bottom-up ASLR is now **disabled for `hmw-mod.exe` only**, as an experiment against the startup crash:
+
+```powershell
+Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp     # applied
+Set-ProcessMitigation -Name hmw-mod.exe -Remove               # to undo
+```
+
+Windows randomises DLL image bases once per boot but randomises heap and stack placement *per
+process*, so five instances in one boot each roll the dice separately for whether hmw-mod's hook
+library finds a free 64 KB block within `rel32` reach. Disabling bottom-up randomisation for this
+one image removes that per-process variance, so on a good boot every instance should behave like
+the ones that succeed. It weakens a security mitigation for that executable and nothing else, and
+`-Remove` reverses it. System defaults are untouched and remain `NOTSET`.
 
 ### Nucleus
 
@@ -82,18 +150,20 @@ stacks not enforced.
 |---|---|
 | NucleusCoop.exe | 2.3.0.0, at `C:\NucleusCoop` |
 | `Settings.ini` | `Network=Automatic`, `LosslessHook=True`, `SplitDiv=False`, `DebugLog=False` |
-| Profile | `Player(s) = 4`, `Controller(s) = 4`, `K&M = 0` |
-| Layout | 2x2, four `MonitorBounds` of `960x540` at `(0,0)`, `(960,0)`, `(0,540)`, `(960,540)`, all on `ScreenIndex 0` |
+| Profile | `Player(s) = 5`, `Controller(s) = 5`, `K&M = 0` |
+| Layout | four `960x540` quadrants at `(0,0)`, `(960,0)`, `(0,540)`, `(960,540)` on `ScreenIndex 0`, plus one full `1920x1080` at `(1920,0)` on `ScreenIndex 1` |
 
-`DebugLog=True` is what produces `C:\NucleusCoop\content\app.log`. It is off here, so that log is
-empty; turn it on before reporting an injection problem.
+`DebugLog=True` is what produces `C:\NucleusCoop\debug-log.txt`. **Turn it on before reporting an
+injection problem, and leave it on.** Nucleus *deletes* that file when the setting is off, so
+switching it off mid-diagnosis destroys the record of the run you were trying to explain.
 
 `MergerResolution` in the profile still reads `2560X1440` from the old monitor. It is inert for this
 layout and was left alone rather than edited blind.
 
 ### Hardware this was measured on
 
-RTX 5070 Ti, 16,303 MiB, driver 610.88. Single 1920x1080 display (a 240 Hz projector). HorizonMW
+RTX 5070 Ti, 16,303 MiB, driver 610.88. Two 1920x1080 displays (a 240 Hz projector as primary;
+the second was added for the fifth player). HorizonMW
 `hmw-mod.exe` 1.6.7.53, with `h1_mp64_ship.exe` loaded from `%LOCALAPPDATA%\hmw-mod\bin`.
 
 ### Game settings the handler does NOT manage
@@ -151,7 +221,11 @@ in `hmwcdta` leave no trace a text diff can find.
 | `r_renderResolution` per slice | measured as worth nothing: 3,737 MiB per instance before, 3,791 after. See Session 4 |
 | `+set logfile 2` | HMW ignores it; produced no `console_mp.log` anywhere |
 | ProtoInput stealth method | killed the *first* instance; `EasyHookMethod` is the working one |
-| `UseOpenXinput` | the shipped `openxinput1_3.dll` is x86 and `hmw-mod.exe` is x64 |
+| `UseDinputRedirection` | surfaces extra pads but puts LT and RT on one shared axis, so aiming and firing fight each other |
+| `Game.XInputPlusDll` | stacking its proxy on ProtoInput's own XInput hook breaks wireless pads |
+
+`UseOpenXinput` used to be listed here as unusable. That was wrong; see
+[Controllers](#controllers). It is now **on**, and it is what makes a fifth pad reachable.
 
 ## How to play
 
@@ -235,16 +309,365 @@ ProtoInput provides the per-instance gamepad; the base MWR handler's ProtoInput 
 `OnInputLocked` / `OnInputUnlocked` callbacks are carried over unchanged, with the XInput hook
 enabled.
 
-**`Game.ProtoInput.UseOpenXinput` must stay `false`.** Nucleus ships only a 32-bit
-`openxinput1_3.dll` (PE machine `0x14C`) and `hmw-mod.exe` is 64-bit (PE machine `0x8664`), so
-that DLL can never load into the game. On Windows 11 the failed load faults inside ntdll's
-Switchback compatibility path instead of returning an error and kills the game about a second
-after ProtoInput injects, which is `PauseBetweenProcessGrab` seconds after launch and therefore
-looks like a random ~30 s crash. Standard XInput caps at 4 pads, which is the practical limit
-anyway.
+### The four-pad ceiling, and why `UseOpenXinput` is now on
 
-Do not run XInputPlus alongside ProtoInput; doubling up the restriction breaks wireless
-controllers.
+Stock XInput exposes exactly four user slots. A fifth pad is not "hard to reach" through it,
+it is not addressable at all, so no handler setting can produce one. `tools\Probe-OpenXInput.ps1`
+measures both backends side by side; with five pads attached to this machine:
+
+| slot | `xinput1_4` | `openxinput1_3` |
+|---|---|---|
+| 0-3 | connected | connected |
+| 4 | not addressable | **connected**, type 1 subtype 1 |
+| 5-15 | not addressable | not connected |
+
+OpenXInput is therefore the only backend that reaches a fifth pad *and* keeps LT and RT on
+separate axes. DirectInput redirection also surfaces extra pads, but collapses the triggers
+onto one shared axis, so aiming down sights and firing fight each other. That is disqualifying,
+and `UseDinputRedirection` is pinned `false` explicitly rather than left to a default.
+
+**The previous claim in this section was wrong.** It said `UseOpenXinput` could never work
+because Nucleus ships a 32-bit `openxinput1_3.dll` (PE machine `0x14C`) against a 64-bit
+`hmw-mod.exe` (`0x8664`). Both PE values are correct and the conclusion drawn from them is not.
+The DLL is x86 because *its only consumer is x86*, and it is never injected into the game:
+
+- Scanning every binary under `C:\NucleusCoop` for the string `openxinput1_3.dll` matches
+  `Nucleus.Gaming.dll` and nothing else. In particular **not** `ProtoInputHooks64.dll`.
+- The `DllImport` on `Nucleus.Gaming.Coop.OpenXinputController+NativeOpenXinput` names
+  `openxinput1_3.dll`, while its sibling `NativeXinput` names stock `xinput1_3.dll`. A `bool`
+  selects between them. `NucleusCoop.exe`, `Nucleus.Gaming.dll` and `ProtoInputHost.exe` are
+  all x86, so the bitness matches its host process.
+- The game side is independent. `ProtoInputHooks64.dll` is x64, carries its own
+  `Proto::XinputHook`, hooks `xinput1_1` through `1_4` plus `9_1_0`, and resolves
+  `XInputGetState` / `XInputGetStateEx` itself. It never loads `openxinput1_3.dll`, so the
+  game's bitness cannot be what breaks it.
+
+The crash roughly a second after injection that was observed under this setting is real, but it
+was never caused by this setting. It is the pre-existing startup crash documented under
+[Five controllers](#five-controllers-8-aug-2026---working), and it reproduces with
+`USE_OPENXINPUT` off. `openxinput1_3.dll` appears in **no** crash report ever recorded on this
+machine. `USE_OPENXINPUT` is still a single flag so that reverting to a four-pad configuration
+is one edit.
+
+### What the flag actually controls
+
+`Game.ProtoInput.UseOpenXinput` is read in two independent places, which is why it alone
+governs whether a fifth pad appears.
+
+Nucleus' own setup screen, `Nucleus.Gaming.Controls.SetupScreen.DevicesFunctions`
+`.CheckConnectedGamepads`, decompiles to a loop over `profile.DevicesList.Count` (dynamic, not
+a constant) whose body is effectively:
+
+```csharp
+new OpenXinputController(userGameInfo.Game.ProtoInput.UseOpenXinput, player.GamepadId)
+```
+
+So the handler's flag decides whether the *UI* polls a pad through OpenXInput or stock XInput.
+With it `false`, pad five reads as absent and no icon appears no matter how many are plugged in.
+Game-side, the same flag is handed to ProtoInput's XInput hook, and re-asserted at runtime in
+`OnInputLocked` because the declared value is only read by ProtoInputLoader at injection time.
+
+### One thing that stays capped at four
+
+`Nucleus.Gaming.Coop.InputManagement.Gamepads.GamepadState.Controllers` is a
+`SharpDX.XInput.Controller[]` of fixed length **4**, and SharpDX is stock XInput. Its only
+consumers are `GamepadNavigation.GamepadNavigationUpdate` and
+`GamepadShortcuts.GamepadShortcutsUpdate`.
+
+Neither is on the game input path, so this does not affect a fifth player's ability to play,
+and it cannot throw for them because nothing indexes it with a `GamepadId`. The practical
+consequence is narrow: **player 5 cannot drive Nucleus' own gamepad shortcuts** (the
+`[XShortcuts]` bindings such as close, stop and lock inputs). Gamepad UI navigation is
+unaffected here only because `[XUINav] Enabled=False` in `Settings.ini`.
+
+Do not run XInputPlus (`Game.XInputPlusDll`) alongside ProtoInput; doubling up the restriction
+breaks wireless controllers, and every pad on this machine is a wireless Xbox controller.
+
+## Five controllers (8 Aug 2026) - working
+
+Five Xbox pads driving five instances, verified twice back to back:
+
+| run | preset | instances | outcome |
+|---|---|---|---|
+| 23:19 - 23:30 | Minimum | 5 | all five up, `All done!` 23:27:23 |
+| 23:32 - 23:48 | **Low, 60 fps** | 5 | all five up, `All done!` 23:40:52, played ~7.5 min |
+
+Pad assignment came out sequential, one per instance, with the fifth pad reaching a slot stock
+XInput cannot address at all:
+
+```
+instance 0 -> Context.GamepadId 1 (openxinput true, dinput redirect false)
+instance 1 -> Context.GamepadId 2
+instance 2 -> Context.GamepadId 3
+instance 3 -> Context.GamepadId 4
+instance 4 -> Context.GamepadId 5      <- unreachable through stock XInput
+```
+
+Screen layout was four 960x540 quadrants on the primary display plus instance 4 full-screen on
+the second display (`Nucleus slice 1920x1080 at 1920,0`). Ports stepped 27016 / 27018 / 27020 /
+27022 / 27024 as designed. Startup takes about **95 s per instance**, so roughly eight minutes
+for five.
+
+Both triggers work independently, which was the hard requirement. See
+[why `UseOpenXinput` is now on](#the-four-pad-ceiling-and-why-useopenxinput-is-now-on).
+
+### No DLL was modified, replaced, added or patched
+
+Worth stating plainly, because the change is easy to misread as a DLL swap. **Nothing was done
+to any binary.** No DLL was edited, substituted, copied over, renamed, version-bumped or
+injected. Every file under `C:\NucleusCoop` that is not this handler is byte-for-byte as it
+shipped.
+
+What changed is a single boolean that selects **which already-shipped DLL Nucleus calls into**,
+and it is a DLL that runs inside *Nucleus itself*, never inside the game:
+
+| | `UseOpenXinput = false` (before) | `UseOpenXinput = true` (now) |
+|---|---|---|
+| DLL Nucleus P/Invokes | `xinput1_3.dll` (stock, Windows) | `openxinput1_3.dll` (ships with Nucleus) |
+| which process loads it | `NucleusCoop.exe`, x86 | `NucleusCoop.exe`, x86 |
+| pads visible in setup UI | 4 | **5** |
+| DLLs loaded into `hmw-mod.exe` | unchanged | **unchanged** |
+
+That last row is the important one. `openxinput1_3.dll` is **never** mapped into the game.
+Confirmed two ways: scanning every binary under `C:\NucleusCoop` for the string
+`openxinput1_3.dll` matches `Nucleus.Gaming.dll` and nothing else, and the DLL is absent from
+the loaded-module list of all 53 archived `hmw-mod.exe` crash reports on this machine.
+
+### How the game side reaches pad 5 with no OpenXInput DLL present
+
+This looked like a contradiction and is worth writing down, because the obvious reading of the
+evidence is wrong. Stock XInput has a hard limit of four user slots, `hmw-mod.exe` loads only
+stock `xinput1_1`, `1_2`, `1_4` and `9_1_0`, and no x64 OpenXInput build exists on this machine.
+By that reasoning the fifth pad should be dead in game. **It is not**; it was confirmed working
+in the 23:32 run.
+
+The resolution is that `ProtoInputHooks64.dll` does not go through XInput for this at all. It has
+**OpenXInput statically linked into it**, so no separate DLL is needed:
+
+- it imports `SetupDiGetClassDevsW`, `SetupDiEnumDeviceInterfaces`,
+  `SetupDiGetDeviceInterfaceDetailW` and `DeviceIoControl`
+- it carries the XUSB device interface GUID `{EC87F1E3-C13B-4100-B5F7-8B84D54260CB}` as raw
+  bytes in its data section
+- it references the string `OpenXinput` but **no** OpenXInput DLL filename anywhere
+
+That is precisely how OpenXInput works: enumerate the XUSB device interfaces through SetupAPI,
+open them, and talk to the driver with `DeviceIoControl`, bypassing the four-slot limit that
+lives in the `xinput*.dll` wrappers rather than in the driver. `Game.ProtoInput.UseOpenXinput`
+switches the hook between calling the stock `XInputGetState` pointers and using this built-in
+path.
+
+So the flag genuinely changes behaviour in **two** processes, by two different means:
+
+| | Nucleus (`NucleusCoop.exe`, x86) | game (`hmw-mod.exe`, x64) |
+|---|---|---|
+| how | P/Invokes the shipped `openxinput1_3.dll` | code compiled into `ProtoInputHooks64.dll` |
+| effect | setup UI enumerates 5 pads | hook can read XUSB slot 4 |
+| new DLL loaded | no, already shipped | **no** |
+
+This is also why the old "32-bit DLL cannot work with a 64-bit game" reasoning was a false lead.
+The 32-bit DLL and the 64-bit game never meet, and they never needed to.
+
+### Every change on this branch
+
+Handler (`HorizonMW.js`):
+
+| change | from | to | why |
+|---|---|---|---|
+| `USE_OPENXINPUT` | `false` | `true` | the only backend that addresses a 5th pad |
+| `USE_DINPUT_REDIR` | default | pinned `false` | DInput collapses LT/RT onto one axis |
+| `OnInputLocked` | - | re-asserts `SetUseOpenXinput` | declared value is only read at injection time |
+| `Play()` | - | logs `GamepadId` per instance | makes pad mapping verifiable from the log |
+| `PauseBetweenProcessGrab` | `15` | `45` | inject after hmw-mod installs its own hooks |
+
+Reverted: commit `6b9bebe` (`PromptBeforeProcessGrab`), because the validated four-instance
+configuration never had it. The 45 s grab pause closes the same loader-window race without a
+per-instance click, since the window title only becomes `HorizonMW v1.6.7` at about 15 s.
+
+New tooling:
+
+- `tools\Probe-OpenXInput.ps1` - re-execs under 32-bit PowerShell and polls all 16 slots through
+  both backends side by side. This is what proved the fifth pad was reachable, before any
+  handler edit.
+- `tools\Restore-Baseline.ps1` - restores the pre-change state, `-WhatIf` supported.
+
+Not in this repo, set in the Nucleus UI and required for five players:
+
+- profile `Player(s)` and `Controller(s)` = 5, `Graphics` = Low, `FrameCap` = 60
+- a two-display layout, four quadrants on the primary plus one full window on the second
+- `Settings.ini` `DebugLog=True` while diagnosing; Nucleus **deletes** `debug-log.txt` when it
+  is off
+
+### The startup crash, root cause proven (9 Aug 2026)
+
+Both crash families are **one bug in hmw-mod's own hook engine**, and it is now confirmed from
+the crash dumps rather than inferred. Nothing in Nucleus, this handler, ProtoInput, OpenXInput or
+the injection timing contributes to it.
+
+hmw-mod writes full dumps to `%LOCALAPPDATA%\CrashDumps`. There is no debugger on this machine,
+so `tools\Read-CrashException.ps1` parses the minidump directly and `tools\Find-ThrowSite.ps1`
+resolves the throw statically out of the image. What they show:
+
+| | `0xE06D7363` | `0xC0000005` |
+|---|---|---|
+| what happened | `std::runtime_error` thrown | execute access violation |
+| detail | message **"Failed to allocate"** | **executing unmapped memory at `0x3BF36AE2`** |
+| thrown/faulted by | `hmw-mod.exe+0x43922B` | a hook trampoline that was never allocated |
+| ThrowInfo | `hmw-mod.exe+0x8CF3D0`, identical in every dump | n/a |
+
+The stack of the faulting thread returns through `hmw-mod.exe+0x43923C`, the instruction after
+the throw at `+0x43922B`, and below it sits `+0x438697`. Scanning the image for string constants
+near those addresses gives the whole neighbourhood:
+
+```
++0x4382D6   "Failed to initialize MinHook"
++0x43836C   "Unable to enable hook at location: %p."
++0x43839A   "Unable to create hook at location: %p"
++0x438630   "Too far away to create 32bit relative branch"
++0x438D38   "No branch instruction found"
++0x43922B   "Failed to allocate"                          <- the one thrown
+```
+
+That is a MinHook-derived engine with an asmjit trampoline allocator. An x64 hook patches a
+`rel32` jump, so the trampoline must land within +/-2 GB of the hooked code. The allocator scans
+for a free 64 KB block in that window, and when the window is full it throws `"Failed to
+allocate"`. Its sibling message, `"Too far away to create 32bit relative branch"`, is the same
+constraint stated differently.
+
+The two families are the same failure with and without detection:
+
+- **`0xE06D7363`** the allocator noticed it had run out and threw. Dies around 27-31 s.
+- **`0xC0000005`** it did not notice, the hook was written pointing at a block that was never
+  validly mapped, and the first call through it jumped to `0x3BF36AE2`, which is in no module.
+  Dies around 6 s, during D3D11 device creation, which is simply the first hooked call the game
+  makes. The address reproduces to the byte across every occurrence.
+
+**No handler setting can fix this.** It is not affected by `PauseBetweenProcessGrab`, by
+`UseOpenXinput`, or by how many instances are running; it has occurred on instance 0 with nothing
+else launched. The only lever is address-space pressure inside the game process, and the largest
+consumer there is hmw-mod itself. It is worth reporting upstream, since the engine could retry
+with a wider search or fall back to a 64-bit absolute jump instead of `rel32`.
+
+Practically: **relaunch.** A failed instance is a lost dice roll, not a misconfiguration.
+
+### Why the layout is not fixed per boot either
+
+An earlier revision of this file claimed the crash was fixed for a whole boot session. That was
+too strong and the evidence refutes it. Windows randomises DLL image bases once per boot, and
+both executables have `DYNAMICBASE` off so they are pinned at `0x140000000` and `0x160000000`,
+which is why a reboot changed the failure rate sharply. But heap and stack placement is
+randomised **per process**, so instances within one boot still roll separately. The 8 Aug boot at
+23:18 produced two clean five-instance runs *and* a later instance-3 failure.
+
+Disabling bottom-up ASLR for the image was tried against exactly this, and it did **not** make the
+outcome deterministic. See the measurements below before repeating the experiment.
+
+### What the address space actually looks like
+
+`tools\Measure-HookHeadroom.ps1` walks a live instance with `VirtualQueryEx` and clips every
+region to the +/-2 GB window around the image, so this stopped being an argument and became a
+number. Measured across 15 instances in three sessions, every one of them looks like this:
+
+```
+image            0x160000000 .. 0x161A6E000
+rel32 window     0x0E0000000 .. 0x1E1A6E000     4.03 GB
+
+  2,048.0 MB  private   at 0x161A70000     <- one block, half the window
+    283.1 MB  image     at 0x140000000        h1_mp64_ship.exe
+  ~1,430 MB   private                         32 MB pool segments, scattered
+     48-68 MB free                            1.1% - 1.6% of the window
+```
+
+**The window is 98.5% full and the game itself fills it.** The allocator needs one free 64 KB
+block; instances end with **0 to 2**.
+
+The single 2 GB reservation sits at `0x161A70000`, which is the image end plus `0x2000` exactly.
+It was at that same address in all 15 instances, both with bottom-up ASLR disabled and with it at
+system default, so it is deliberate placement relative to the image and not something ASLR moves.
+hmw-mod reserves 2 GB immediately above its own fixed, non-relocatable base and thereby consumes
+half of the `rel32` reach its own hook engine depends on. Nothing outside the game can change it.
+
+The results are bimodal. A process either keeps a 16 MB gap or it does not:
+
+```
+GOOD   ~64-68 MB free, largest gap 16.0 MB, 1-2 usable slots
+BAD    ~47-53 MB free, largest gap  0.1 MB, 0 usable slots
+```
+
+`UsableGaps` is leftover headroom *after* hooks are installed, not a pass/fail. Zero means the
+instance spent its last slot, which is why runs succeed with several instances at zero.
+
+Two things this rules out, both of which had looked plausible:
+
+- **Instance count is irrelevant.** Four, five and six instance sessions produce the same
+  distribution and the same per-process layout. A fifth or sixth instance costs nothing.
+- **ProtoInput does not crowd the window.** `committed image` inside the window is only 309.5 MB,
+  which is `h1_mp64_ship.exe` plus hmw-mod's own 26 MB. Every system DLL, `ProtoInputHooks64.dll`
+  and the SetupAPI chain the OpenXInput path uses all load around `0x7FF...`, far outside +/-2 GB.
+
+### On the bottom-up ASLR experiment
+
+Counting instances that ended with zero spare slots, the knife-edge state:
+
+| | instances | kept the 16 MB gap | at zero spare |
+|---|---|---|---|
+| `BottomUp` disabled | 9 | 7 | 2 (22%) |
+| `BottomUp` at system default | 6 | 2 | 4 (67%) |
+
+That is the opposite of the prediction that motivated removing it. The plausible reading is that
+with bottom-up randomisation off, allocations pack deterministically and the 16 MB gap survives
+more often. Six processes is a small sample and Fisher's exact is around p=0.13, so this is
+suggestive rather than established, but it is the only lever measured so far that correlates with
+headroom at all:
+
+```powershell
+Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp     # apply
+cd 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'       # remove: the cmdlet's
+cd 'Image File Execution Options'                             # -Remove and -Reset both
+Remove-Item hmw-mod.exe -Force                                # fail with C000000D here
+```
+
+It weakens a security mitigation for one game binary, so it is a judgement call rather than a
+recommendation.
+
+### Hypotheses that measurement killed
+
+Recorded so they are not tried again. Every one of these looked reasonable and was wrong:
+
+| hypothesis | killed by |
+|---|---|
+| ProtoInput's DLLs crowd the hook window | its DLLs load at `0x7FF...`, outside +/-2 GB |
+| injection timing is the trigger | crashes occur 10-39 s *before* injection is attempted |
+| the layout is fixed per boot | one boot produced both clean runs and a failure |
+| per-process ASLR is the variance | disabling bottom-up did not make it deterministic |
+| more instances make it worse | 4, 5 and 6 instance runs measure identically |
+| the mitigation pinned the 2 GB block | the block is at the same address without it |
+
+### Crash families, historical
+
+The crash that dominated diagnosis is unrelated to any of the above, and the two families are
+worth telling apart before blaming a handler setting:
+
+| exception | modules | ProtoInput mapped | count | when it hits |
+|---|---|---|---|---|
+| `0xc0000005` at `0x3bf36ae2` | 83-85 | never | 12 | ~6 s, inside D3D11 device creation |
+| `0xe06d7363` | 133-136 | **always** | 8 | ~27 s, hook-slot exhaustion |
+
+Neither is caused by OpenXInput. Both predate it, and `openxinput1_3.dll` appears in no crash
+report at all.
+
+The key observation is that these are **fixed for a boot session**. Windows randomises each
+DLL's image base once per boot and reuses that address for every process, and both game
+executables have `DYNAMICBASE` off, so they are pinned at `0x140000000` and `0x160000000` every
+launch. The address-space window that hmw-mod's statically linked hook library scans for a free
+64 KB block within `rel32` reach therefore looks identical on every launch until you reboot.
+
+That matches the evidence exactly. The identical fault address `0x3bf36ae2` reproduces to the
+byte, failures arrive in clusters spanning hours, and every failure on 8 Aug fell inside one
+6h46m boot session. **A reboot at 23:18 was followed immediately by two clean five-instance
+runs** with no other change.
+
+So if instances start dying at 6 s or throwing at 27 s, reboot before changing any setting.
+Nothing in the handler can compensate for an unlucky boot layout.
 
 ## Session 1 findings (31 Jul 2026, 23:48)
 
@@ -301,8 +724,8 @@ and the first diagnosis had to come from Windows crash reports instead. The time
 built in plain JS, and `tests/dryrun-helpers.ps1` asserts a log line actually lands.
 
 `DebugLog` was also switched to `True` in `C:\NucleusCoop\Settings.ini` so the next run records
-the Nucleus-side injection error text in `C:\NucleusCoop\content\app.log`. Set it back to
-`False` when no longer needed.
+the Nucleus-side injection error text in `C:\NucleusCoop\debug-log.txt`. Leave it on: switching
+it back to `False` makes Nucleus delete that file.
 
 ## Session 2 (1 Aug 2026, 00:07) - first working run
 
@@ -1012,8 +1435,29 @@ Three logs:
 - `%TEMP%\HorizonMWHandler.log` - per-instance handler steps: ports, GUIDs, identity
   backup/restore, watcher startup.
 - `%TEMP%\HMWConnectHotkey.log` - watcher lifecycle and every F2 press.
-- `C:\NucleusCoop\content\app.log` - the Nucleus side, including ProtoInput injection errors.
-  Needs `DebugLog=True` in `Settings.ini`. Renamed to `<date>_<time>.log` when Nucleus exits.
+- `C:\NucleusCoop\debug-log.txt` - the Nucleus side, including ProtoInput injection errors.
+  Needs `DebugLog=True` in `Settings.ini`. **Nucleus deletes this file when that setting is off**,
+  so turn it on and leave it on rather than toggling it after a bad run.
+
+### "ProtoInput failed to inject" usually means the game died first
+
+This message is reported three times out of three in the logs here **after** the game process had
+already exited, and it says nothing about ProtoInput. Nucleus launches, waits
+`PauseBetweenProcessGrab` seconds, then tries to grab the pid; if the process died during that
+wait, the grab fails and this is the error you see.
+
+Before investigating injection, subtract the two timestamps:
+
+```
+launch time (handler log "=== Play() instance N")
++ PauseBetweenProcessGrab (45)
+= when injection was actually attempted
+```
+
+Compare that against the fault time in event ID 1000. In every case here the game had died 10 to
+39 seconds *before* injection was due, and `ProtoInputHooks64.dll` was absent from the crash's
+module list, which proves ProtoInput never touched the process. Then reboot, see
+[the startup crash is per-boot](#the-startup-crash-is-per-boot-not-random).
 
 For a game crash, the most informative source is the Windows Error Reporting record:
 
