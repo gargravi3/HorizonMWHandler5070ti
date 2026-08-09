@@ -11,6 +11,26 @@
 // touched.
 // ---------------------------------------------------------------------------
 
+// ==== VARIANT BLOCK - install.ps1 rewrites the three values between the markers.
+// Edit them here, never in an installed copy, or the next install overwrites you.
+//
+// Nucleus is given two entries built from this one file. They differ only in the
+// controller backend, because that is the only thing that decides whether a fifth
+// pad exists at all:
+//
+//   5P  OpenXInput, up to 8 players, keeps the existing GUID "HorizonMW" so the
+//       saved profiles and content\HorizonMW instance data carry on working
+//   4P  stock XInput, capped at 4, GUID "HorizonMW4", a separate profile set
+//
+// Everything else, including the pause values, is shared on purpose. Nothing here
+// affects the startup crash; see the README on why no setting can.
+var HMW_VARIANT     = "5P";
+var USE_OPENXINPUT  = true;
+var HMW_MAX_PLAYERS = 8;
+// ==== END VARIANT BLOCK ====
+
+var HMW_IS_5P = (HMW_VARIANT === "5P");
+
 var HMW_BACKUP_SUFFIX = ".nucleus-original";
 var HMW_IDENTITY_FILES = ["hwgd.pf", "hmw-key", "hmw-key.pub"];
 var HMW_HOST_PORT = 27016;
@@ -39,7 +59,10 @@ function hmwTimestamp() {
 
 function hmwLog(msg) {
   try {
-    var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "HorizonMWHandler.log");
+    // Per-variant filename: both handlers can be installed at once, and a shared
+    // log would interleave two sessions into one unreadable file.
+    var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                                     "HorizonMW" + (HMW_IS_5P ? "" : "4") + "Handler.log");
     System.IO.File.AppendAllText(log, "[" + hmwTimestamp() + "] " + msg + "\r\n");
   } catch (e) {}
 }
@@ -444,11 +467,15 @@ function hmwWriteGuid(path, guid) {
 // Game definition
 // ---------------------------------------------------------------------------
 
-Game.GameName = "HorizonMW";
-Game.GUID = "HorizonMW";
+// GUID must be unique across installed handlers or Nucleus silently drops one of
+// them from the game list. The 5P variant deliberately keeps the original value:
+// content\<GUID> and "game profiles"\<GUID> are both keyed off it, so changing it
+// would orphan the existing instance data and saved profiles.
+Game.GameName = HMW_IS_5P ? "HorizonMW" : "HorizonMW (4 players, stock XInput)";
+Game.GUID = HMW_IS_5P ? "HorizonMW" : "HorizonMW4";
 Game.SteamID = "393080";
-Game.MaxPlayers = 8;
-Game.MaxPlayersOneMonitor = 8;
+Game.MaxPlayers = HMW_MAX_PLAYERS;
+Game.MaxPlayersOneMonitor = HMW_MAX_PLAYERS;
 Game.HandlerInterval = 100;
 
 // --- Nucleus UI options ----------------------------------------------------
@@ -651,48 +678,41 @@ Game.PauseBetweenStarts = 45;
 // process from the start, so it does not need anywhere near that long, and 30
 // left the windows sitting unpositioned for half a minute.
 //
-// This went 15 -> 45 to move ProtoInput's injection out of the window hmw-mod
-// needs for its own hooks, and is now 30. See "why 30" at the end.
+// This went 15 -> 45 -> 30. Only the last value has a surviving justification.
 //
-// Every archived hmw-mod crash was tabulated by exception, module count and
-// whether ProtoInputHooks64.dll was mapped. The 0xe06d7363 hook-slot-exhaustion
-// throw, the one identified in the README as hmw-mod's own statically linked
-// hook library running out of 64 KB slots, occurred eight times:
-//     07-31 10:12   08-01 00:49   08-01 12:02   08-01 15:11
-//     08-03 14:18   08-03 15:30   08-03 15:33   08-08 22:59
-// ProtoInput was loaded in all eight, and that exception has never once been
-// recorded without it. hmw-mod is still the thrower, but that is a perfect
-// correlation for the crowder.
+// WHY 30, AND WHY IT HAS NOTHING TO DO WITH THE CRASH
 //
-// It is mechanically plausible. An x64 hook patches a rel32 jump, so its
-// trampoline must land within +/-2 GB of the code being hooked, and the README
-// measured that window down to 280 KB of headroom before it threw. ProtoInput
-// maps ProtoInputHooks64.dll plus xinput1_1, 1_2, 1_4 and 9_1_0 into exactly
-// that space. In the 22:59 run instance 0 launched at 22:59:07, ProtoInput was
-// injected at 22:59:22 and hmw-mod threw at 22:59:34: injection landed 12 s
-// BEFORE the game finished installing its own hooks.
+// The 45 was set to push ProtoInput's injection past the point where hmw-mod
+// installs its own hooks, on the theory that ProtoInput was crowding the address
+// space hmw-mod needs. That theory is dead. It was replaced by a measured cause,
+// and both halves of it were falsified directly:
 //
-// 45 put injection after that 27 s mark, so hmw-mod got a clean address space to
-// hook into and ProtoInput arrived afterwards.
+//   - Every ProtoInput module, including ProtoInputHooks64.dll and the xinput
+//     DLLs it hooks, loads around 0x7FF..., which is far outside the +/-2 GB
+//     window around the image. tools\Measure-HookHeadroom.ps1 puts the entire
+//     committed image inside that window at 309.5 MB, which is h1_mp64_ship.exe
+//     plus hmw-mod's own 26 MB and nothing else. ProtoInput cannot crowd a
+//     window it never occupies.
+//   - The correlation that motivated it ("that exception has never been recorded
+//     without ProtoInput loaded") broke: a later 0xe06d7363 crash had 119 modules
+//     mapped and no ProtoInput among them.
+//   - Injection timing cannot be the trigger either, because crashes land 10-39 s
+//     BEFORE injection is due.
 //
-// WHY 30, AND WHY THE 45 RESULT PROVES NOTHING
+// The real cause is in the game and no value here changes it. hmw-mod reserves
+// 2 GB immediately above its own fixed image base, which consumes half of the
+// rel32 reach its statically linked hook engine depends on, leaving 0-2 free
+// 64 KB slots in a 4 GB window. When it needs one more than it has it throws
+// std::runtime_error("Failed to allocate") at hmw-mod.exe+0x43922B. See the
+// README for the dumps and the address-space measurements.
 //
-// 45 was set in the same sitting as the reboot that produced the first two clean
-// five-instance runs, and the reboot is the better explanation: DLL image bases
-// are randomised once per boot and both game exes have DYNAMICBASE off, so a bad
-// layout persists for a whole boot session and a good one likewise. The two
-// changes are confounded. 45 is therefore unvalidated, and may be pure cost.
-//
-// 30 is a deliberate midpoint that keeps the one benefit that does NOT depend on
-// the crowding theory being right. hmw-mod shows a window titled "HMW" and only
-// swaps to "HorizonMW v1.6.7" at roughly 15 s, so a 15 s timer sat exactly on
-// that boundary and could grab the loader window; that is the race commit 6b9bebe
-// used a manual click per instance to dodge. 30 clears it with 15 s of margin and
-// needs no click. Do not go back below about 25 for that reason alone.
-//
-// If five instances come up at 30, the crowding theory loses most of its support
-// and the reboot was the fix. If the 0xe06d7363 throw returns at 30 but not at
-// 45, the theory gains real evidence and this should go back up.
+// So 30 stands on one narrow, still-valid benefit that never depended on any of
+// the above. hmw-mod shows a window titled "HMW" and only swaps to
+// "HorizonMW v1.6.7" at roughly 15 s, so a 15 s timer sat exactly on that
+// boundary and could grab the loader window; that is the race commit 6b9bebe used
+// a manual click per instance to dodge. 30 clears it with 15 s of margin and needs
+// no click. Do not go back below about 25 for that reason alone, and do not raise
+// it hoping to avoid the crash.
 //
 // Cost: every instance takes PauseBetweenProcessGrab + PauseBetweenStarts to come
 // up, so five instances need about 6 1/4 minutes here against 8 at 45.
@@ -861,20 +881,33 @@ Game.ProtoInput.XinputHook = true;
 // while its sibling NativeXinput names stock xinput1_3.dll, the two selected by
 // a bool field. The game side is separate and self-contained: ProtoInputHooks64
 // is x64, carries its own Proto::XinputHook, hooks xinput1_1 through 1_4 plus
-// 9_1_0, and resolves XInputGetState/XInputGetStateEx itself. It never loads
-// openxinput1_3.dll, so the game's bitness cannot be what breaks this.
+// 9_1_0, and resolves XInputGetState/XInputGetStateEx itself.
 //
-// What WAS genuinely observed with this on is a crash roughly a second after
-// injection. That observation stands; only the explanation attached to it was
-// wrong, which means the cause is still unidentified. If it comes back, set
-// USE_OPENXINPUT to false. That costs the fifth pad and returns the four-pad
-// configuration that is known to work.
+// It never loads openxinput1_3.dll, which for a while looked like it should leave
+// the fifth pad dead in game. It does not, because OpenXInput is compiled INTO
+// ProtoInputHooks64.dll: the binary imports SetupDiGetClassDevsW,
+// SetupDiEnumDeviceInterfaces, SetupDiGetDeviceInterfaceDetailW and
+// DeviceIoControl, and carries the XUSB interface GUID
+// {EC87F1E3-C13B-4100-B5F7-8B84D54260CB} as raw bytes. It enumerates pads through
+// SetupAPI directly rather than through any XInput DLL, which is exactly how
+// OpenXInput reaches past the four-slot limit. Confirmed in play: the fifth pad
+// drives the fifth instance.
+//
+// So no DLL is modified, replaced, added or injected to make this work. Both
+// halves are stock Nucleus binaries; this file only flips the flags that select
+// which of the two already-shipped code paths runs.
+//
+// Setting USE_OPENXINPUT to false costs the fifth pad and returns the four-pad
+// configuration. That is what the 4P variant is, and it is a supported choice
+// rather than a fallback. It will NOT avoid the startup crash: that is hmw-mod
+// exhausting its own hook allocator, is unrelated to the controller backend, and
+// is documented in the pause comment above and in the README.
 //
 // Do not reach for XInputPlus (Game.XInputPlusDll) as a third option. Stacking
 // its proxy DLL on top of ProtoInput's own XInput hook is what breaks wireless
 // pads, and every pad on this machine is a wireless Xbox controller on USB.
 // ---------------------------------------------------------------------------
-var USE_OPENXINPUT   = true;   // required for a fifth pad; keeps triggers apart
+// USE_OPENXINPUT is set in the variant block at the top of this file.
 var USE_DINPUT_REDIR = false;  // would collapse LT and RT onto one axis
 
 Game.ProtoInput.UseOpenXinput = USE_OPENXINPUT;
@@ -1181,12 +1214,13 @@ Game.Play = function () {
   // instance launches, so the assignment in effect at injection time is that
   // instance's own gamepad.
   //
-  // Context.GamepadId is Nucleus' own mapping and nothing here verifies it. At
-  // four pads it has been right. At five it is the first thing to suspect if an
-  // instance ends up on another instance's pad or on none, because the fifth pad
-  // only exists at all under OpenXInput, so it is logged rather than assumed.
-  // The Kyber handler on this machine hit exactly this and had to replace the
-  // mapping with an explicit probe of which slots are actually occupied.
+  // Context.GamepadId is Nucleus' own mapping and nothing here verifies it. It has
+  // since been confirmed correct at five and six pads, assigning 1..N in launch
+  // order, and the fifth pad does drive the fifth instance. Still logged rather
+  // than assumed, because it is the first thing to suspect if an instance ends up
+  // on another instance's pad or on none: the Kyber handler on this machine hit
+  // exactly that and had to replace the mapping with an explicit probe of which
+  // slots are actually occupied.
   hmwLog("controller: instance " + Context.PlayerID +
          " -> Context.GamepadId " + Context.GamepadId +
          " (openxinput " + USE_OPENXINPUT + ", dinput redirect " + USE_DINPUT_REDIR + ")");

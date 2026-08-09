@@ -12,7 +12,7 @@ Derived from birden's `Call of Duty Modern Warfare Remastered.js` handler
 
 | Path | Purpose |
 |---|---|
-| `HorizonMW.js` | the handler |
+| `HorizonMW.js` | the handler; `install.ps1` generates both Nucleus entries from it |
 | `HorizonMW/HMWConnectHotkey.bat` | starts the F2 watcher hidden and detached |
 | `HorizonMW/HMWConnectHotkey.ps1` | the F2 watcher itself |
 
@@ -33,7 +33,43 @@ C:\NucleusCoop\handlers\HorizonMW\              <- Context.ScriptFolder at runti
 C:\NucleusCoop\handlers\HorizonMW\Graphics\     <- preset files
 C:\NucleusCoop\handlers\HorizonMW\HMWConnectHotkey.bat
 C:\NucleusCoop\handlers\HorizonMW\HMWConnectHotkey.ps1
+C:\NucleusCoop\handlers\HorizonMW4.js           <- second entry, same file, 4-pad variant
+C:\NucleusCoop\handlers\HorizonMW4\             <- its own copy of the same assets
 ```
+
+### Two entries in the Nucleus list
+
+Nucleus gets two games from this one handler file:
+
+| entry in Nucleus | backend | players | GUID | use it for |
+|---|---|---|---|---|
+| **HorizonMW** | OpenXInput | up to 8 | `HorizonMW` | 5 or 6 pads |
+| **HorizonMW (4 players, stock XInput)** | stock XInput | 4 | `HorizonMW4` | the four-pad configuration |
+
+Pick one in the Nucleus game list; they are completely independent sessions.
+
+`install.ps1` generates both by rewriting three values in the `VARIANT BLOCK` at the top
+of `HorizonMW.js`. They are generated rather than kept as two checked-in files because
+the behavioural difference is exactly those three values and everything else is shared
+reasoning that would otherwise have to be corrected twice and would drift. Install one
+on its own with `-Variant 5P` or `-Variant 4P`.
+
+Three naming rules govern this, all read out of `Nucleus.Gaming.dll` rather than assumed:
+
+- **`Context.ScriptFolder` follows the `.js` filename, not the GUID.** It is
+  `GetJsScriptsPath() + "\" + GetFileNameWithoutExtension(JsFilename)`, so the asset
+  folder must be renamed alongside the script or the graphics presets silently vanish.
+- **`Game.GUID` must be unique.** Nucleus drops duplicates from the game list without
+  an error; its own diagnostics text says *"Another handler has this GUID (must be
+  unique!)"*.
+- **`content\<GUID>\` and `game profiles\<GUID>\` are keyed off the GUID**
+  (`GetContentDir` is `GetAppContentPath() + GUID`). The 5P variant therefore keeps the
+  original `HorizonMW` GUID so existing saved profiles and per-instance data keep
+  working; only the new 4P entry starts with a fresh profile set.
+
+One thing genuinely is shared: `Settings.ini [CustomLayout] MaxPlayers` is global to
+Nucleus, not per handler. It currently reads `4` and six players still work, so it is
+not the binding cap, but the two entries cannot disagree about it.
 
 **Nucleus does not scan subfolders for handlers.** Putting `HorizonMW.js` in the asset
 folder next to the presets looks right, verifies clean against its own target and does
