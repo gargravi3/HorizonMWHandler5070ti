@@ -651,8 +651,8 @@ Game.PauseBetweenStarts = 45;
 // process from the start, so it does not need anywhere near that long, and 30
 // left the windows sitting unpositioned for half a minute.
 //
-// This was 15 and is now 45, to move ProtoInput's injection out of the window
-// hmw-mod needs for its own hooks.
+// This went 15 -> 45 to move ProtoInput's injection out of the window hmw-mod
+// needs for its own hooks, and is now 30. See "why 30" at the end.
 //
 // Every archived hmw-mod crash was tabulated by exception, module count and
 // whether ProtoInputHooks64.dll was mapped. The 0xe06d7363 hook-slot-exhaustion
@@ -672,18 +672,31 @@ Game.PauseBetweenStarts = 45;
 // injected at 22:59:22 and hmw-mod threw at 22:59:34: injection landed 12 s
 // BEFORE the game finished installing its own hooks.
 //
-// 45 puts injection after that 27 s mark, so hmw-mod gets a clean address space
-// to hook into and ProtoInput arrives afterwards. If the throw still happens
-// with this, the crowding theory is wrong and ProtoInput is merely correlated.
+// 45 put injection after that 27 s mark, so hmw-mod got a clean address space to
+// hook into and ProtoInput arrived afterwards.
 //
-// This also closes the loader-window race that commit 6b9bebe used a prompt for.
-// hmw-mod shows a window titled "HMW" and only swaps to "HorizonMW v1.6.7" at
-// roughly 15 s, so a 15 s timer sat exactly on that boundary; 45 s is clear of
-// it. Lower this again and that race comes back.
+// WHY 30, AND WHY THE 45 RESULT PROVES NOTHING
 //
-// Cost: every instance takes PauseBetweenProcessGrab + PauseBetweenStarts to
-// come up, so five instances now need about seven and a half minutes.
-Game.PauseBetweenProcessGrab = 45;
+// 45 was set in the same sitting as the reboot that produced the first two clean
+// five-instance runs, and the reboot is the better explanation: DLL image bases
+// are randomised once per boot and both game exes have DYNAMICBASE off, so a bad
+// layout persists for a whole boot session and a good one likewise. The two
+// changes are confounded. 45 is therefore unvalidated, and may be pure cost.
+//
+// 30 is a deliberate midpoint that keeps the one benefit that does NOT depend on
+// the crowding theory being right. hmw-mod shows a window titled "HMW" and only
+// swaps to "HorizonMW v1.6.7" at roughly 15 s, so a 15 s timer sat exactly on
+// that boundary and could grab the loader window; that is the race commit 6b9bebe
+// used a manual click per instance to dodge. 30 clears it with 15 s of margin and
+// needs no click. Do not go back below about 25 for that reason alone.
+//
+// If five instances come up at 30, the crowding theory loses most of its support
+// and the reboot was the fix. If the 0xe06d7363 throw returns at 30 but not at
+// 45, the theory gains real evidence and this should go back up.
+//
+// Cost: every instance takes PauseBetweenProcessGrab + PauseBetweenStarts to come
+// up, so five instances need about 6 1/4 minutes here against 8 at 45.
+Game.PauseBetweenProcessGrab = 30;
 
 Game.StartArguments = "-nosteam -multiplayer";
 Game.KillProcessesOnClose = [];
