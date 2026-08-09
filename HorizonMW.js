@@ -638,20 +638,52 @@ Game.KeyboardPlayerSkipPreventWindowDeactivate = false;
 // renderer that is still initialising lands wherever that instance happens to be
 // executing, so the reported module is essentially random.
 //
-// 45 gives the last instance 15 + 45 = 60 s, the same grace the survivors get.
-// Three instances therefore take about three minutes to come up rather than two.
-// There is no setting that delays only the final reposition; ProcessChangesAtEnd
-// moves all repositioning to the end but does not give the last instance any more
-// time, so this is the only lever.
+// 45 gives the last instance PauseBetweenProcessGrab + 45 s of grace, at least as
+// much as the survivors get. Three instances therefore take about three minutes
+// to come up rather than two. There is no setting that delays only the final
+// reposition; ProcessChangesAtEnd moves all repositioning to the end but does not
+// give the last instance any more time, so this is the only lever.
 Game.PauseBetweenStarts = 45;
 
 // How long Nucleus waits after launching before it grabs the process, injects
 // ProtoInput and repositions the window. The base MWR handler needs 30 because
 // h1-mod.exe has to spawn a separate h1_mp64_ship.exe; hmw-mod.exe is the game
 // process from the start, so it does not need anywhere near that long, and 30
-// left the windows sitting unpositioned for half a minute. Raise this again if
-// an instance gets grabbed before its window exists.
-Game.PauseBetweenProcessGrab = 15;
+// left the windows sitting unpositioned for half a minute.
+//
+// This was 15 and is now 45, to move ProtoInput's injection out of the window
+// hmw-mod needs for its own hooks.
+//
+// Every archived hmw-mod crash was tabulated by exception, module count and
+// whether ProtoInputHooks64.dll was mapped. The 0xe06d7363 hook-slot-exhaustion
+// throw, the one identified in the README as hmw-mod's own statically linked
+// hook library running out of 64 KB slots, occurred eight times:
+//     07-31 10:12   08-01 00:49   08-01 12:02   08-01 15:11
+//     08-03 14:18   08-03 15:30   08-03 15:33   08-08 22:59
+// ProtoInput was loaded in all eight, and that exception has never once been
+// recorded without it. hmw-mod is still the thrower, but that is a perfect
+// correlation for the crowder.
+//
+// It is mechanically plausible. An x64 hook patches a rel32 jump, so its
+// trampoline must land within +/-2 GB of the code being hooked, and the README
+// measured that window down to 280 KB of headroom before it threw. ProtoInput
+// maps ProtoInputHooks64.dll plus xinput1_1, 1_2, 1_4 and 9_1_0 into exactly
+// that space. In the 22:59 run instance 0 launched at 22:59:07, ProtoInput was
+// injected at 22:59:22 and hmw-mod threw at 22:59:34: injection landed 12 s
+// BEFORE the game finished installing its own hooks.
+//
+// 45 puts injection after that 27 s mark, so hmw-mod gets a clean address space
+// to hook into and ProtoInput arrives afterwards. If the throw still happens
+// with this, the crowding theory is wrong and ProtoInput is merely correlated.
+//
+// This also closes the loader-window race that commit 6b9bebe used a prompt for.
+// hmw-mod shows a window titled "HMW" and only swaps to "HorizonMW v1.6.7" at
+// roughly 15 s, so a 15 s timer sat exactly on that boundary; 45 s is clear of
+// it. Lower this again and that race comes back.
+//
+// Cost: every instance takes PauseBetweenProcessGrab + PauseBetweenStarts to
+// come up, so five instances now need about seven and a half minutes.
+Game.PauseBetweenProcessGrab = 45;
 
 Game.StartArguments = "-nosteam -multiplayer";
 Game.KillProcessesOnClose = [];
