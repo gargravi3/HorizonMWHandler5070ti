@@ -48,6 +48,12 @@ Nucleus gets two games from this one handler file:
 
 Pick one in the Nucleus game list; they are completely independent sessions.
 
+**Both entries verified working, 9 Aug 2026.** Installed together, Nucleus restarted, both
+appear and both launch. The 5P entry is unchanged from the single-handler build it
+replaced, which is expected rather than lucky: for `HMW_VARIANT = "5P"` every generated
+value resolves to the literal it replaced, checked by evaluating both generated files
+under the same Jint engine Nucleus uses.
+
 `install.ps1` generates both by rewriting three values in the `VARIANT BLOCK` at the top
 of `HorizonMW.js`. They are generated rather than kept as two checked-in files because
 the behavioural difference is exactly those three values and everything else is shared
@@ -70,6 +76,14 @@ Three naming rules govern this, all read out of `Nucleus.Gaming.dll` rather than
 One thing genuinely is shared: `Settings.ini [CustomLayout] MaxPlayers` is global to
 Nucleus, not per handler. It currently reads `4` and six players still work, so it is
 not the binding cap, but the two entries cannot disagree about it.
+
+Having both installed also makes one open question answerable. The measured crash rates,
+11% on the old four-player handler against 20% on this one, were never comparable,
+because instance count and the controller backend changed together. The two entries now
+differ in the backend alone, so running the 4P one for a few sessions would isolate it.
+Note the expected answer is "no difference": the crash is hmw-mod exhausting its own hook
+allocator and has nothing to do with controllers. That prediction is worth testing rather
+than assuming, given how many others in this file did not survive measurement.
 
 **Nucleus does not scan subfolders for handlers.** Putting `HorizonMW.js` in the asset
 folder next to the presets looks right, verifies clean against its own target and does
