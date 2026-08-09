@@ -78,8 +78,21 @@ pagefile usage since has been only 609 MB, so the 64 GB is reservation headroom 
 traffic, and shrinking it to what "looks used" would bring the crash back.
 
 Also on this machine, recorded because they were checked while hunting the startup crash and are **not**
-requirements: HVCI / memory integrity **on**, no per-image exploit-protection mitigations, user shadow
-stacks not enforced.
+requirements: HVCI / memory integrity **on**, user shadow stacks not enforced.
+
+Bottom-up ASLR is now **disabled for `hmw-mod.exe` only**, as an experiment against the startup crash:
+
+```powershell
+Set-ProcessMitigation -Name hmw-mod.exe -Disable BottomUp     # applied
+Set-ProcessMitigation -Name hmw-mod.exe -Remove               # to undo
+```
+
+Windows randomises DLL image bases once per boot but randomises heap and stack placement *per
+process*, so five instances in one boot each roll the dice separately for whether hmw-mod's hook
+library finds a free 64 KB block within `rel32` reach. Disabling bottom-up randomisation for this
+one image removes that per-process variance, so on a good boot every instance should behave like
+the ones that succeed. It weakens a security mitigation for that executable and nothing else, and
+`-Remove` reverses it. System defaults are untouched and remain `NOTSET`.
 
 ### Nucleus
 
@@ -370,11 +383,39 @@ Confirmed two ways: scanning every binary under `C:\NucleusCoop` for the string
 `openxinput1_3.dll` matches `Nucleus.Gaming.dll` and nothing else, and the DLL is absent from
 the loaded-module list of all 53 archived `hmw-mod.exe` crash reports on this machine.
 
-Game-side gamepad input is handled by `ProtoInputHooks64.dll`, which is x64, ships with
-ProtoInput, and hooks `xinput1_1` through `1_4` plus `9_1_0` in place. It resolves
-`XInputGetStateEx` on those stock DLLs itself. The flag is passed to it as a *behaviour* switch;
-it does not cause any additional DLL to load. This is why the old "32-bit DLL cannot work with a
-64-bit game" reasoning was a false lead: the 32-bit DLL and the 64-bit game never meet.
+### How the game side reaches pad 5 with no OpenXInput DLL present
+
+This looked like a contradiction and is worth writing down, because the obvious reading of the
+evidence is wrong. Stock XInput has a hard limit of four user slots, `hmw-mod.exe` loads only
+stock `xinput1_1`, `1_2`, `1_4` and `9_1_0`, and no x64 OpenXInput build exists on this machine.
+By that reasoning the fifth pad should be dead in game. **It is not**; it was confirmed working
+in the 23:32 run.
+
+The resolution is that `ProtoInputHooks64.dll` does not go through XInput for this at all. It has
+**OpenXInput statically linked into it**, so no separate DLL is needed:
+
+- it imports `SetupDiGetClassDevsW`, `SetupDiEnumDeviceInterfaces`,
+  `SetupDiGetDeviceInterfaceDetailW` and `DeviceIoControl`
+- it carries the XUSB device interface GUID `{EC87F1E3-C13B-4100-B5F7-8B84D54260CB}` as raw
+  bytes in its data section
+- it references the string `OpenXinput` but **no** OpenXInput DLL filename anywhere
+
+That is precisely how OpenXInput works: enumerate the XUSB device interfaces through SetupAPI,
+open them, and talk to the driver with `DeviceIoControl`, bypassing the four-slot limit that
+lives in the `xinput*.dll` wrappers rather than in the driver. `Game.ProtoInput.UseOpenXinput`
+switches the hook between calling the stock `XInputGetState` pointers and using this built-in
+path.
+
+So the flag genuinely changes behaviour in **two** processes, by two different means:
+
+| | Nucleus (`NucleusCoop.exe`, x86) | game (`hmw-mod.exe`, x64) |
+|---|---|---|
+| how | P/Invokes the shipped `openxinput1_3.dll` | code compiled into `ProtoInputHooks64.dll` |
+| effect | setup UI enumerates 5 pads | hook can read XUSB slot 4 |
+| new DLL loaded | no, already shipped | **no** |
+
+This is also why the old "32-bit DLL cannot work with a 64-bit game" reasoning was a false lead.
+The 32-bit DLL and the 64-bit game never meet, and they never needed to.
 
 ### Every change on this branch
 
