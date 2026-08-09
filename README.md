@@ -151,7 +151,11 @@ in `hmwcdta` leave no trace a text diff can find.
 | `r_renderResolution` per slice | measured as worth nothing: 3,737 MiB per instance before, 3,791 after. See Session 4 |
 | `+set logfile 2` | HMW ignores it; produced no `console_mp.log` anywhere |
 | ProtoInput stealth method | killed the *first* instance; `EasyHookMethod` is the working one |
-| `UseOpenXinput` | the shipped `openxinput1_3.dll` is x86 and `hmw-mod.exe` is x64 |
+| `UseDinputRedirection` | surfaces extra pads but puts LT and RT on one shared axis, so aiming and firing fight each other |
+| `Game.XInputPlusDll` | stacking its proxy on ProtoInput's own XInput hook breaks wireless pads |
+
+`UseOpenXinput` used to be listed here as unusable. That was wrong; see
+[Controllers](#controllers). It is now **on**, and it is what makes a fifth pad reachable.
 
 ## How to play
 
@@ -235,16 +239,77 @@ ProtoInput provides the per-instance gamepad; the base MWR handler's ProtoInput 
 `OnInputLocked` / `OnInputUnlocked` callbacks are carried over unchanged, with the XInput hook
 enabled.
 
-**`Game.ProtoInput.UseOpenXinput` must stay `false`.** Nucleus ships only a 32-bit
-`openxinput1_3.dll` (PE machine `0x14C`) and `hmw-mod.exe` is 64-bit (PE machine `0x8664`), so
-that DLL can never load into the game. On Windows 11 the failed load faults inside ntdll's
-Switchback compatibility path instead of returning an error and kills the game about a second
-after ProtoInput injects, which is `PauseBetweenProcessGrab` seconds after launch and therefore
-looks like a random ~30 s crash. Standard XInput caps at 4 pads, which is the practical limit
-anyway.
+### The four-pad ceiling, and why `UseOpenXinput` is now on
 
-Do not run XInputPlus alongside ProtoInput; doubling up the restriction breaks wireless
-controllers.
+Stock XInput exposes exactly four user slots. A fifth pad is not "hard to reach" through it,
+it is not addressable at all, so no handler setting can produce one. `tools\Probe-OpenXInput.ps1`
+measures both backends side by side; with five pads attached to this machine:
+
+| slot | `xinput1_4` | `openxinput1_3` |
+|---|---|---|
+| 0-3 | connected | connected |
+| 4 | not addressable | **connected**, type 1 subtype 1 |
+| 5-15 | not addressable | not connected |
+
+OpenXInput is therefore the only backend that reaches a fifth pad *and* keeps LT and RT on
+separate axes. DirectInput redirection also surfaces extra pads, but collapses the triggers
+onto one shared axis, so aiming down sights and firing fight each other. That is disqualifying,
+and `UseDinputRedirection` is pinned `false` explicitly rather than left to a default.
+
+**The previous claim in this section was wrong.** It said `UseOpenXinput` could never work
+because Nucleus ships a 32-bit `openxinput1_3.dll` (PE machine `0x14C`) against a 64-bit
+`hmw-mod.exe` (`0x8664`). Both PE values are correct and the conclusion drawn from them is not.
+The DLL is x86 because *its only consumer is x86*, and it is never injected into the game:
+
+- Scanning every binary under `C:\NucleusCoop` for the string `openxinput1_3.dll` matches
+  `Nucleus.Gaming.dll` and nothing else. In particular **not** `ProtoInputHooks64.dll`.
+- The `DllImport` on `Nucleus.Gaming.Coop.OpenXinputController+NativeOpenXinput` names
+  `openxinput1_3.dll`, while its sibling `NativeXinput` names stock `xinput1_3.dll`. A `bool`
+  selects between them. `NucleusCoop.exe`, `Nucleus.Gaming.dll` and `ProtoInputHost.exe` are
+  all x86, so the bitness matches its host process.
+- The game side is independent. `ProtoInputHooks64.dll` is x64, carries its own
+  `Proto::XinputHook`, hooks `xinput1_1` through `1_4` plus `9_1_0`, and resolves
+  `XInputGetState` / `XInputGetStateEx` itself. It never loads `openxinput1_3.dll`, so the
+  game's bitness cannot be what breaks it.
+
+The crash roughly a second after injection that was observed under this setting is real. Only
+its explanation was wrong, which means **the cause is currently unidentified**. `USE_OPENXINPUT`
+in the handler is a single flag so that reverting to the working four-pad configuration is one
+edit.
+
+### What the flag actually controls
+
+`Game.ProtoInput.UseOpenXinput` is read in two independent places, which is why it alone
+governs whether a fifth pad appears.
+
+Nucleus' own setup screen, `Nucleus.Gaming.Controls.SetupScreen.DevicesFunctions`
+`.CheckConnectedGamepads`, decompiles to a loop over `profile.DevicesList.Count` (dynamic, not
+a constant) whose body is effectively:
+
+```csharp
+new OpenXinputController(userGameInfo.Game.ProtoInput.UseOpenXinput, player.GamepadId)
+```
+
+So the handler's flag decides whether the *UI* polls a pad through OpenXInput or stock XInput.
+With it `false`, pad five reads as absent and no icon appears no matter how many are plugged in.
+Game-side, the same flag is handed to ProtoInput's XInput hook, and re-asserted at runtime in
+`OnInputLocked` because the declared value is only read by ProtoInputLoader at injection time.
+
+### One thing that stays capped at four
+
+`Nucleus.Gaming.Coop.InputManagement.Gamepads.GamepadState.Controllers` is a
+`SharpDX.XInput.Controller[]` of fixed length **4**, and SharpDX is stock XInput. Its only
+consumers are `GamepadNavigation.GamepadNavigationUpdate` and
+`GamepadShortcuts.GamepadShortcutsUpdate`.
+
+Neither is on the game input path, so this does not affect a fifth player's ability to play,
+and it cannot throw for them because nothing indexes it with a `GamepadId`. The practical
+consequence is narrow: **player 5 cannot drive Nucleus' own gamepad shortcuts** (the
+`[XShortcuts]` bindings such as close, stop and lock inputs). Gamepad UI navigation is
+unaffected here only because `[XUINav] Enabled=False` in `Settings.ini`.
+
+Do not run XInputPlus (`Game.XInputPlusDll`) alongside ProtoInput; doubling up the restriction
+breaks wireless controllers, and every pad on this machine is a wireless Xbox controller.
 
 ## Session 1 findings (31 Jul 2026, 23:48)
 
