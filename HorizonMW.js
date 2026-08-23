@@ -93,6 +93,58 @@ function hmwDelete(path) {
   }
 }
 
+// True only for a file that exists, is not empty, and consists entirely of zero
+// bytes. Zero length is deliberately NOT corrupt: hmwSeedOrCreate creates empty
+// placeholders on a first launch and the game is happy to fill them.
+//
+// The test goes through base64 rather than walking the array, because indexing a
+// CLR byte[] from Jint is exactly the kind of interop that fails silently in one
+// Nucleus build and not the next. An all-zero buffer base64-encodes to nothing but
+// 'A' plus padding, since 'A' is the base64 digit for zero, and any non-zero byte
+// produces some other character. That makes the check exact and pure string work.
+function hmwIsAllZeroBytes(path) {
+  try {
+    var fi = new System.IO.FileInfo(path);
+    if (!fi.Exists || fi.Length === 0) {
+      return false;
+    }
+    var b64 = System.Convert.ToBase64String(System.IO.File.ReadAllBytes(path));
+    return /^A+={0,2}$/.test(b64);
+  } catch (e) {
+    // Fail safe: an unreadable file is left alone rather than deleted.
+    hmwLog("zero-check failed, leaving file alone: " + path + " -> " + e);
+    return false;
+  }
+}
+
+// A save killed mid-write comes back zero-filled rather than short. Windows extends
+// the file to its final length, the process dies before the data is flushed, and the
+// tail reads as NULs. HMW then refuses to overwrite what it considers a corrupt save
+// and shows "Savefile is corrupted! Backups is saved in your ...\players2_backups",
+// every session, for that instance, forever.
+//
+// Observed on 23 Aug 2026: Instance0 and Instance1 had hmwcdta of 237 and 240 bytes
+// that were 100% zero, both stamped 18 Aug 22:06:36-38, the same instant their
+// settings files were written, which is session shutdown. hmwdta was intact in every
+// instance, so no progression was lost. Instances 2 and 3 were never affected, which
+// is why it was always the same two players.
+//
+// The dialog's advice cannot be followed either: it says to pick the second newest
+// backup, and players2_backups contained exactly one, from 31 July, with an empty
+// user\ folder. Restoring it would have destroyed the good hmwdta.
+//
+// Deleting the file is safe by construction. There is no information in a run of
+// zeros, and hmwSeedOrCreate immediately reseeds from the install's own copy, which
+// is valid. This runs on every launch, so the repair is automatic from now on.
+function hmwRepairZeroedSave(path) {
+  if (!hmwIsAllZeroBytes(path)) {
+    return false;
+  }
+  hmwLog("REPAIR " + path + " was entirely zeros (interrupted write); deleting so it is reseeded");
+  hmwDelete(path);
+  return true;
+}
+
 // Copy only when the instance has no file yet, so player edits survive relaunch.
 function hmwSeedFile(src, dst) {
   if (System.IO.File.Exists(dst)) {
@@ -1021,6 +1073,14 @@ Game.Play = function () {
   var users = players2 + "\\user";
   hmwEnsureDir(players2);
   hmwEnsureDir(users);
+
+  // Before any seeding: drop files a hard kill left zero-filled, so the seed calls
+  // below treat them as absent and restore the install's valid copy. Ordering
+  // matters, because every seed helper returns early when the destination exists.
+  hmwRepairZeroedSave(users + "\\hmwcdta");
+  hmwRepairZeroedSave(users + "\\hmwdta");
+  hmwRepairZeroedSave(players2 + "\\settings_c.zip.h1");
+  hmwRepairZeroedSave(players2 + "\\settings_m.zip.h1");
 
   hmwSeedFile(srcP2 + "\\config_mp.cfg", players2 + "\\config_mp.cfg");
   hmwSeedFile(srcP2 + "\\keys_mp.cfg", players2 + "\\keys_mp.cfg");

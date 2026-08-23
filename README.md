@@ -1439,6 +1439,49 @@ Three logs:
   Needs `DebugLog=True` in `Settings.ini`. **Nucleus deletes this file when that setting is off**,
   so turn it on and leave it on rather than toggling it after a bad run.
 
+### "Savefile is corrupted!" for the same players every session
+
+Fixed automatically since 23 Aug 2026; this is here to explain what it was.
+
+The dialog reads *"Savefile is corrupted! Backups is saved in your
+...\Instance1/players2_backups"* and tells you to pick the second newest backup.
+**Do not follow that advice.** `players2_backups` held exactly one backup, from 31 July,
+with an empty `user\` folder, so restoring it would have destroyed the good save.
+
+The real fault was `players2\user\hmwcdta` being **entirely zero bytes**:
+
+| instance | hmwcdta | verdict |
+|---|---|---|
+| Instance0 | 237 bytes, 0 non-zero | corrupt |
+| Instance1 | 240 bytes, 0 non-zero | corrupt |
+| Instance2 | 220 bytes, 218 non-zero | fine |
+| Instance3 | 212 bytes, 210 non-zero | fine |
+
+That is what a write killed mid-flight looks like: Windows extends the file to its final
+length, the process dies before the data is flushed, and the tail reads back as NULs.
+Both were stamped 18 Aug 22:06:36-38, the same instant their settings files were written,
+which is session shutdown. HMW then refuses to overwrite a save it considers corrupt, so
+the same two players were nagged every session while the other two were never affected.
+
+Nothing was lost. `hmwdta`, the actual progression file, decompresses cleanly to 21,076
+bytes in every instance, including the two that showed the dialog. `hmwcdta` is small:
+3,716 bytes decompressed, only 297 of them non-zero.
+
+Both save files are `[4-byte checksum][zlib stream]`, which is how this was diagnosed:
+`hmwdta` inflated in all four instances, `hmwcdta` had no zlib header at all in two.
+
+`hmwRepairZeroedSave` now runs on every launch against `hmwcdta`, `hmwdta` and both
+`settings_*.zip.h1`. A file that exists, is non-empty and is entirely zeros gets deleted
+so the seeding immediately restores the install's valid copy. The test is exact rather
+than a heuristic, because it deletes files: a single non-zero byte anywhere protects the
+file, and a zero-length file is a legitimate first-launch placeholder. Six tests pin
+those boundaries, plus one asserting the repair runs *before* the seeding, since every
+seed helper returns early when the destination already exists.
+
+An earlier theory, that the shared `%LOCALAPPDATA%\hmw-mod` keypair was being rewritten
+by each guest and invalidating saves, was wrong. It predicted the fault would spread to
+players 3 and 4, and it did not.
+
 ### "ProtoInput failed to inject" usually means the game died first
 
 This message is reported three times out of three in the logs here **after** the game process had

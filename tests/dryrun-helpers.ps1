@@ -567,6 +567,54 @@ Check 'backups removed after restore'           { -not (Test-Path (Join-Path $sa
 [void]$engine.Execute('hmwRestoreIdentity();')
 Check 'second restore is a no-op'               { (Get-Content -LiteralPath (Join-Path $sandbox 'appdata\hwgd.pf') -Raw) -eq 'REAL-GUID' }
 
+# --- zeroed save repair -------------------------------------------------------
+# A save killed mid-write comes back zero-filled at its full length rather than
+# short, and HMW then refuses to overwrite it and nags every session. The repair
+# deletes such a file, so the detection has to be exact rather than a heuristic:
+# one non-zero byte anywhere must be enough to protect it, and a zero-length file
+# is a legitimate first-launch placeholder, not damage.
+$zeroDir = Join-Path $sandbox 'zeroed'
+New-Item -ItemType Directory -Path $zeroDir -Force | Out-Null
+
+function New-ZeroTestFile([string]$Name, [byte[]]$Bytes) {
+    $p = Join-Path $zeroDir $Name
+    [IO.File]::WriteAllBytes($p, $Bytes)
+    return $p
+}
+
+$almostBytes = [byte[]]::new(237)
+$almostBytes[236] = 1
+$headBytes = [byte[]]::new(237)
+$headBytes[0] = 0x78
+
+$zAllZero = New-ZeroTestFile 'allzero'  ([byte[]]::new(237))
+$zEmpty   = New-ZeroTestFile 'empty'    ([byte[]]::new(0))
+$zReal    = New-ZeroTestFile 'real'     ([byte[]](0x3a, 0x1c, 0x4a, 0x42, 0x78, 0x01))
+$zAlmost  = New-ZeroTestFile 'almost'   $almostBytes
+$zHead    = New-ZeroTestFile 'head'     $headBytes
+$zAbsent  = Join-Path $zeroDir 'absent'
+
+foreach ($f in @($zAllZero, $zEmpty, $zReal, $zAlmost, $zHead, $zAbsent)) {
+    [void]$engine.Execute('hmwRepairZeroedSave(' + (ConvertTo-Json $f) + ');')
+}
+
+Check 'zero-filled save is deleted'             { -not (Test-Path -LiteralPath $zAllZero) }
+Check 'zero-length file is kept (placeholder)'  { Test-Path -LiteralPath $zEmpty }
+Check 'file with real data is kept'             { Test-Path -LiteralPath $zReal }
+Check 'one non-zero byte at the end keeps it'   { Test-Path -LiteralPath $zAlmost }
+Check 'one non-zero byte at the start keeps it' { Test-Path -LiteralPath $zHead }
+Check 'absent file is a silent no-op'           { -not (Test-Path -LiteralPath $zAbsent) }
+
+# The seeding order is what makes the repair useful: every seed helper returns
+# early when the destination exists, so a repair placed after them would delete
+# the file and leave nothing behind until the next launch.
+Check 'repair runs before the save seeding'     {
+    $playBody = $src.Substring($src.IndexOf('Game.Play'))
+    $repair = $playBody.IndexOf('hmwRepairZeroedSave')
+    $seed   = $playBody.IndexOf('hmwSeedOrCreate')
+    ($repair -ge 0) -and ($seed -gt $repair)
+}
+
 Remove-Item -LiteralPath $sandbox -Recurse -Force -ErrorAction SilentlyContinue
 
 if ($fail -gt 0) { "$fail check(s) failed"; exit 1 } else { 'all checks passed'; exit 0 }
